@@ -99,7 +99,8 @@ func _build_gun() -> void:
 	# AKM model: every mesh surface is named after its texture set.
 	var akm: Node3D = AKM_SCENE.instantiate()
 	akm.scale = Vector3.ONE * AKM_SCALE
-	akm.position = Vector3(0.005, 0.0, 0.0)
+	akm.rotation_degrees = Vector3(0, 180, 0)  # model muzzle points +Z; Godot forward is -Z
+	akm.position = Vector3(-0.005, 0.0, -0.12)
 	gun_root.add_child(akm)
 	for c in akm.get_children():
 		if c is MeshInstance3D and (c as MeshInstance3D).mesh:
@@ -120,7 +121,7 @@ func _build_gun() -> void:
 	fm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_muzzle_flash.mesh = qm
 	_muzzle_flash.material_override = fm
-	_muzzle_flash.position = Vector3(0, 0.015, -0.43)
+	_muzzle_flash.position = Vector3(0, 0.015, -0.52)
 	_muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle_flash.rotation_degrees = Vector3(0, 0, 45)
 	_muzzle_flash.visible = false
@@ -130,7 +131,7 @@ func _build_gun() -> void:
 	_muzzle_light.light_color = Color(1.0, 0.78, 0.45)
 	_muzzle_light.light_energy = 3.0
 	_muzzle_light.omni_range = 8.0
-	_muzzle_light.position = Vector3(0, 0.015, -0.50)
+	_muzzle_light.position = Vector3(0, 0.015, -0.60)
 	_muzzle_light.visible = false
 	gun_root.add_child(_muzzle_light)
 
