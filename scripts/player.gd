@@ -121,7 +121,9 @@ func _build_gun() -> void:
 	fm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_muzzle_flash.mesh = qm
 	_muzzle_flash.material_override = fm
-	_muzzle_flash.position = Vector3(0, 0.015, -0.52)
+	# AKM muzzle brake tip in gun_root space: model (0, 0.085, 0.351) rotated 180°,
+	# scaled 0.72 and offset by (-0.005, 0, -0.12).
+	_muzzle_flash.position = Vector3(-0.005, 0.061, -0.40)
 	_muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle_flash.rotation_degrees = Vector3(0, 0, 45)
 	_muzzle_flash.visible = false
@@ -131,7 +133,7 @@ func _build_gun() -> void:
 	_muzzle_light.light_color = Color(1.0, 0.78, 0.45)
 	_muzzle_light.light_energy = 3.0
 	_muzzle_light.omni_range = 8.0
-	_muzzle_light.position = Vector3(0, 0.015, -0.60)
+	_muzzle_light.position = Vector3(-0.005, 0.061, -0.46)
 	_muzzle_light.visible = false
 	gun_root.add_child(_muzzle_light)
 
