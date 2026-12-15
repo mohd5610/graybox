@@ -118,3 +118,11 @@ The web build is static files (no threads / no special COOP-COEP headers needed)
 - More reaction: stagger direction, falling when a leg is shot, crawling.
 - Interactive props (crates that topple, glass, barrels).
 - Save/spawn presets, "experiment" tools (gravity gun, explosion, slow-mo).
+
+## Repository & sync
+
+Source lives at https://github.com/mohd5610/graybox (private). `build/` and
+`.godot/` are ignored. Commits made locally are pushed automatically by the
+`.git/hooks/post-commit` hook, and a `graybox-sync.timer` user timer polls the
+remote every 2 minutes and fast-forwards the local tree when it has no
+uncommitted changes. Sync activity is logged in `.git/auto-sync.log`.
