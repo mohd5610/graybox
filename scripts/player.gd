@@ -1,7 +1,10 @@
 extends CharacterBody3D
-## First-person controller with a blocky rifle.
+## First-person controller with an AKM rifle viewmodel.
 
 signal hit_person
+
+const AKM_SCENE := preload("res://assets/akm/akm.fbx")
+const AKM_SCALE := 0.72
 
 const SPEED := 5.2
 const SPRINT_SPEED := 8.0
@@ -38,10 +41,7 @@ var kick_pitch := 0.0
 var pitch := 0.0
 var _muzzle_light: OmniLight3D
 var _muzzle_flash: MeshInstance3D
-var _barrel: MeshInstance3D
-var _mat_dark: StandardMaterial3D
-var _mat_mid: StandardMaterial3D
-var _mat_red: StandardMaterial3D
+var _akm_mats: Dictionary = {}
 
 func _ready() -> void:
 	collision_layer = 4
@@ -91,45 +91,22 @@ func _keys(action: String, keys: Array) -> void:
 		InputMap.action_add_event(action, ev)
 
 func _build_gun() -> void:
-	_mat_dark = StandardMaterial3D.new()
-	_mat_dark.albedo_color = Color(0.11, 0.115, 0.125)
-	_mat_dark.roughness = 0.5
-	_mat_dark.metallic = 0.55
-	_mat_mid = StandardMaterial3D.new()
-	_mat_mid.albedo_color = Color(0.2, 0.21, 0.22)
-	_mat_mid.roughness = 0.6
-	_mat_mid.metallic = 0.4
-
 	gun_root = Node3D.new()
 	gun_root.position = GUN_BASE
 	gun_root.rotation_degrees = Vector3(0, -1.5, 0)
 	camera.add_child(gun_root)
 
-	# receiver
-	_box(gun_root, Vector3(0.06, 0.085, 0.42), Vector3(0, 0, -0.05), Vector3.ZERO, _mat_mid)
-	# handguard
-	_box(gun_root, Vector3(0.05, 0.06, 0.24), Vector3(0, 0.005, -0.27), Vector3.ZERO, _mat_dark)
-	# stock
-	_box(gun_root, Vector3(0.045, 0.075, 0.22), Vector3(0, -0.015, 0.24), Vector3.ZERO, _mat_dark)
-	# magazine
-	_box(gun_root, Vector3(0.035, 0.14, 0.06), Vector3(0, -0.105, -0.02), Vector3(-12, 0, 0), _mat_dark)
-	# grip
-	_box(gun_root, Vector3(0.04, 0.1, 0.05), Vector3(0, -0.09, 0.1), Vector3(14, 0, 0), _mat_dark)
-	# sight
-	_box(gun_root, Vector3(0.02, 0.03, 0.09), Vector3(0, 0.062, -0.05), Vector3.ZERO, _mat_dark)
-
-	# barrel
-	_barrel = MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.011
-	cyl.bottom_radius = 0.013
-	cyl.height = 0.34
-	cyl.radial_segments = 12
-	_barrel.mesh = cyl
-	_barrel.material_override = _mat_dark
-	_barrel.position = Vector3(0, 0.02, -0.4)
-	_barrel.rotation_degrees = Vector3(90, 0, 0)
-	gun_root.add_child(_barrel)
+	# AKM model: every mesh surface is named after its texture set.
+	var akm: Node3D = AKM_SCENE.instantiate()
+	akm.scale = Vector3.ONE * AKM_SCALE
+	akm.position = Vector3(0.005, 0.0, 0.0)
+	gun_root.add_child(akm)
+	for c in akm.get_children():
+		if c is MeshInstance3D and (c as MeshInstance3D).mesh:
+			var mi := c as MeshInstance3D
+			var src_mat := mi.mesh.surface_get_material(0)
+			if src_mat and src_mat.resource_name != "":
+				mi.material_override = _akm_material(src_mat.resource_name)
 
 	# muzzle flash quad (billboard)
 	_muzzle_flash = MeshInstance3D.new()
@@ -143,7 +120,7 @@ func _build_gun() -> void:
 	fm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_muzzle_flash.mesh = qm
 	_muzzle_flash.material_override = fm
-	_muzzle_flash.position = Vector3(0, 0.02, -0.62)
+	_muzzle_flash.position = Vector3(0, 0.015, -0.43)
 	_muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_muzzle_flash.rotation_degrees = Vector3(0, 0, 45)
 	_muzzle_flash.visible = false
@@ -153,20 +130,31 @@ func _build_gun() -> void:
 	_muzzle_light.light_color = Color(1.0, 0.78, 0.45)
 	_muzzle_light.light_energy = 3.0
 	_muzzle_light.omni_range = 8.0
-	_muzzle_light.position = Vector3(0, 0.02, -0.7)
+	_muzzle_light.position = Vector3(0, 0.015, -0.50)
 	_muzzle_light.visible = false
 	gun_root.add_child(_muzzle_light)
 
-func _box(parent: Node3D, size: Vector3, pos: Vector3, rot_deg: Vector3, mat: Material) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mi.mesh = bm
-	mi.material_override = mat
-	mi.position = pos
-	mi.rotation_degrees = rot_deg
-	parent.add_child(mi)
-	return mi
+func _akm_material(set_name: String) -> StandardMaterial3D:
+	if _akm_mats.has(set_name):
+		return _akm_mats[set_name]
+	var base := "res://assets/akm/textures/%s_" % set_name
+	var mat := StandardMaterial3D.new()
+	mat.resource_name = set_name
+	mat.albedo_texture = load(base + "BaseColor.png")
+	mat.metallic = 1.0
+	mat.metallic_texture = load(base + "Metallic.png")
+	mat.roughness = 1.0
+	mat.roughness_texture = load(base + "Roughness.png")
+	var normal_path := base + "Normal.png"
+	if ResourceLoader.exists(normal_path):
+		mat.normal_enabled = true
+		mat.normal_texture = load(normal_path)
+	var ao_path := base + "AO.png"
+	if ResourceLoader.exists(ao_path):
+		mat.ao_enabled = true
+		mat.ao_texture = load(ao_path)
+	_akm_mats[set_name] = mat
+	return mat
 
 func _make_flash_texture() -> ImageTexture:
 	var size := 64

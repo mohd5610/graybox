@@ -2,12 +2,12 @@
 
 A first-person gore sandbox built with **Godot 4.8** (GL Compatibility renderer, so it runs both on Linux desktop and in the browser).
 
-Big gray box arena, a rifle, and gray mannequin "people" made of 15 jointed body parts.
+Big gray box arena, an AKM rifle, and gray mannequin "people" made of 15 jointed body parts.
 
 ## What works right now (v0.1)
 
 - First-person controller: WASD, SHIFT sprint, SPACE jump, mouse look.
-- Rifle: 30-round mag, automatic fire, R reload, recoil, spread, muzzle flash, synthesized gunshot.
+- AKM rifle (textured 3D model): 30-round mag, automatic fire, R reload, recoil, spread, muzzle flash, synthesized gunshot.
 - People: 15 rigid body parts (head, torso, pelvis, arms, forearms, hands, thighs, shins, feet) connected with joints.
 - **Localized damage**: every part has its own HP. Headshots do x2.2, torso x1.15.
 - Hits spray blood particles, leave wound marks, drip blood pools on the floor and make the limb flinch (briefly unfreezes so it swings, then hardens again).
@@ -103,7 +103,7 @@ The web build is static files (no threads / no special COOP-COEP headers needed)
 ## Files
 
 - `scripts/main.gd` — arena, lights, HUD wiring, spawning, input for G/X/Esc.
-- `scripts/player.gd` — FPS controller, viewmodel rifle, hitscan shooting.
+- `scripts/player.gd` — FPS controller, AKM viewmodel rifle, hitscan shooting.
 - `scripts/person.gd` — jointed mannequin, per-part HP, wounds, stagger, dismemberment, ragdoll.
 - `scripts/fx.gd` — autoload: blood particles, blood pools, bullet holes, synthesized audio.
 - `scripts/hud.gd` — crosshair, hit marker, ammo, counters, hints.
