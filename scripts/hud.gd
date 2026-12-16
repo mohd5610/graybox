@@ -65,7 +65,7 @@ func _draw() -> void:
 		var lines := [
 			"WASD move   SHIFT sprint   SPACE jump",
 			"LMB fire   RMB aim   R reload",
-			"G spawn a person   X clear everyone   V fly mode   B active ragdoll   ESC free mouse",
+			"G spawn a person   X clear everyone   V fly mode   ESC free mouse",
 		]
 		for i in lines.size():
 			draw_string(font, Vector2(24, vp.y - 82 + i * 22), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.85, 0.87, 0.9, 0.7 * ha))

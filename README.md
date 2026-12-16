@@ -25,6 +25,7 @@ Big gray box arena, an AKM rifle, and gray mannequin "people" made of 15 jointed
 | Space | Jump |
 | Mouse | Look |
 | Left click | Fire |
+| Right click | Aim down sights |
 | R | Reload |
 | G | Spawn a person in front of you |
 | X | Clear all people |
@@ -36,27 +37,32 @@ Big gray box arena, an AKM rifle, and gray mannequin "people" made of 15 jointed
 
 ## Hit & fall reactions
 
-Each person is a physical 15-part ragdoll with its own reaction state machine
-(`scripts/person.gd`):
+Each person is 15 rigid parts on anatomical **Jolt Physics** joints, driven
+by a layered animation system and physical muscles. See
+[docs/human_motion.md](docs/human_motion.md) for the full design and tests.
 
-- **Stagger (light hits)**: the struck limb chain + upper body physically flinch
-  from an impulse at the impact point, then blend back to the standing pose.
-- **Knockdown (heavy hits)**: leg hits (thigh/shin), gut or pelvis hits, head
-  hits and rapid body shots knock the person off their feet into a live ragdoll.
-  If they are still alive after ~2.6 s they get back up.
-- **Death**: the body is thrown back from the impact point with a
-  center-of-mass launch plus a topple whip, so it flips and twists through the
-  air (leg hits crumple instead of flying). Limbs flail during the fall, arms
-  fling out, and the camera shakes with the hit and the landing. Every hard
-  slam makes a synthesized thud, kicks up dust, and (torso/head/pelvis)
-  splatters and pools blood. Lethal hits drop into a short slow-mo. Corpses
-  still jolt when shot.
-- **Get-up**: after a knockdown the body is pulled into a crouch, then rises
-  back to the standing pose (if still alive).
+- **Standing**: a relaxed human stance with breathing and sway. After a hit
+  the head and chest turn toward the shooter. Flinch tracks and impact
+  springs move the struck chain first. The free hand presses on the wound,
+  leg wounds make the dummy limp, and leg IK keeps both feet planted.
+- **Knockdown**: one leg bullet staggers; a second leg hit within 2.5 s
+  buckles the knee. Heavy pelvis or torso damage also knocks the dummy down.
+  The falling body braces with its muscles: the arms reach for the floor and
+  the chin tucks.
+- **Get-up**: after about 2 s on the floor the dummy gets up where it lies.
+  Face down, it does a push-up, goes onto hands and knees, half kneels and
+  stands. Face up, it sits up on its hands, plants its feet, crouches and
+  stands. Contacts are planted with IK and never sink into the floor.
+- **Death**: muscle tone drains and the body crumples under gravity. A
+  headshot drops it in place and it slumps to one side. Corpses still jolt
+  when shot. Lethal hits trigger a short slow-mo.
+- **Dismemberment**: destroying a limb snaps its joint. The limbs below it
+  come off with it, and the severed piece falls as one body.
 
-Tuning constants live at the top of `scripts/person.gd` (`KNEE_BUCKLE_DMG`,
-`TORSO_KNOCK_ACCUM`, `DOWN_GETUP_DELAY`, ...). `--showcase` plays a scripted
-stagger -> sever -> knockdown -> get-up -> headshot sequence for render checks.
+Tuning constants live at the top of `scripts/person.gd` (`LEG_KNOCK_ACCUM`,
+`LEG_KNOCK_HITS`, `TORSO_KNOCK_ACCUM`, `DOWN_GETUP_DELAY`, ...). `--showcase`
+plays a scripted stagger -> sever -> knockdown -> get-up -> headshot sequence
+for render checks.
 
 ## Character model
 
@@ -89,6 +95,7 @@ and collision shapes from that JSON.
 godot --path .                      # play (if godot is on PATH)
 godot --headless --path . --fixed-fps 60 -- --smoke   # logic smoke test
 godot --headless --path . --fixed-fps 60 -- --diag    # ragdoll diagnostics
+godot --headless --path . --fixed-fps 60 res://tools/human_motion_bench.tscn   # motion quality bench
 ```
 
 ## Export
@@ -104,7 +111,8 @@ The web build is static files (no threads / no special COOP-COEP headers needed)
 
 - `scripts/main.gd` — arena, lights, HUD wiring, spawning, input for G/X/Esc.
 - `scripts/player.gd` — FPS controller, AKM viewmodel rifle, hitscan shooting.
-- `scripts/person.gd` — jointed mannequin, per-part HP, wounds, stagger, dismemberment, ragdoll.
+- `scripts/person.gd` — jointed mannequin, per-part HP, wounds, state machine, dismemberment, ragdoll.
+- `scripts/body_rig.gd`, `body_animator.gd`, `muscle_driver.gd`, `body_joints.gd`, `getup_motion.gd` — the human motion system (see `docs/human_motion.md`).
 - `scripts/fx.gd` — autoload: blood particles, blood pools, bullet holes, synthesized audio.
 - `scripts/hud.gd` — crosshair, hit marker, ammo, counters, hints.
 - `tools/` — dev-only test scripts (excluded from exports).
@@ -115,7 +123,7 @@ The web build is static files (no threads / no special COOP-COEP headers needed)
 - Ballistics: bullets through limbs into the body behind; exit wounds.
 - Organs / bleeding out over time, blood trails from moving ragdolls.
 - Bone exposure on severe hits, gore chunks.
-- More reaction: stagger direction, falling when a leg is shot, crawling.
+- More reaction: crawling when both legs are hurt, reacting to hits during a get-up.
 - Interactive props (crates that topple, glass, barrels).
 - Save/spawn presets, "experiment" tools (gravity gun, explosion, slow-mo).
 

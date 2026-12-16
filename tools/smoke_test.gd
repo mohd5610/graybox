@@ -72,27 +72,41 @@ func _run() -> void:
 	await get_tree().process_frame
 	_check(main.people.is_empty() and main.spawned_total == 0, "X clears everyone")
 
-	# 5b) leg hit -> knee-buckle knockdown -> fall -> gets back up alive
+	# 5b) one leg bullet staggers; a second one buckles the knee -> fall ->
+	# lies there a moment -> gets back up alive
 	var p3: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
 	await get_tree().physics_frame
+	p3.take_hit("thigh_l", p3.parts["thigh_l"].global_position, Vector3(0, 0, -1), 30.0)
+	_check(not p3.ragdoll and not p3.dead, "a single leg bullet does not knock the person down")
+	await _frames(10)
 	p3.take_hit("shin_l", p3.parts["shin_l"].global_position, Vector3(0, 0, -1), 30.0)
-	_check(p3.ragdoll and p3.state == "down" and not p3.dead, "leg hit buckles the knees (alive ragdoll)")
-	await _frames(75)
-	_check(p3.parts["torso"].global_position.y < 0.9, "knocked-down body fell to the floor (torso y=%.2f)" % p3.parts["torso"].global_position.y)
-	await _frames(215)
-	_check(not p3.ragdoll and not p3.dead and p3.state == "idle", "knocked-down person got back up alive")
-	_check(p3.parts["torso"].freeze and p3.parts["torso"].global_position.y > 1.15, "back on feet at standing height (torso y=%.2f)" % p3.parts["torso"].global_position.y)
+	_check(p3.ragdoll and p3.state == "down" and not p3.dead, "second leg hit buckles the knee (alive ragdoll)")
+	var lowest := 9.0
+	var up_frames := 0
+	for f in 600:
+		await get_tree().physics_frame
+		lowest = minf(lowest, p3.parts["torso"].global_position.y)
+		if p3.state == "idle":
+			up_frames = f
+			break
+	_check(lowest < 0.6, "knocked-down body fell to the floor (lowest torso y=%.2f)" % lowest)
+	_check(not p3.ragdoll and not p3.dead and p3.state == "idle", "knocked-down person got back up alive (after %d frames)" % up_frames)
+	await _frames(20)
+	_check(p3.parts["torso"].global_position.y > 1.1, "back on feet at standing height (torso y=%.2f)" % p3.parts["torso"].global_position.y)
 	_check(main.downed == 0, "knockdown survivor is not counted as downed (downed=%d)" % main.downed)
 	main.clear_people()
 	await get_tree().process_frame
 
-	# 5c) headshot launches the corpse backward
+	# 5c) a headshot drops the body where it stands (no movie launch)
 	var p4: Node3D = main._spawn_person_at(Vector3(4.0, 0.0, 2.0))
 	await get_tree().physics_frame
-	var z0: float = p4.parts["torso"].global_position.z
+	var t0: Vector3 = p4.parts["torso"].global_position
 	p4.take_hit("head", p4.parts["head"].global_position + Vector3(0, 0, 0.05), Vector3(0, 0, -1), 30.0)
-	await _frames(60)
-	_check(p4.parts["torso"].global_position.z < z0 - 0.25, "headshot launches the body backward (dz=%.2f)" % (p4.parts["torso"].global_position.z - z0))
+	await _frames(120)
+	var t1: Vector3 = p4.parts["torso"].global_position
+	var travel := Vector2(t1.x - t0.x, t1.z - t0.z).length()
+	_check(travel < 1.2, "headshot collapses in place (torso moved %.2f m)" % travel)
+	_check(t1.y < 0.9, "headshot body is on the floor (torso y=%.2f)" % t1.y)
 	main.clear_people()
 	await get_tree().process_frame
 
