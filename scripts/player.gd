@@ -42,6 +42,7 @@ var kick_pitch := 0.0
 var pitch := 0.0
 var _muzzle_light: OmniLight3D
 var _muzzle_flash: MeshInstance3D
+var _muzzle_marker: Node3D
 var _akm_mats: Dictionary = {}
 
 func _ready() -> void:
@@ -138,6 +139,13 @@ func _build_gun() -> void:
 	_muzzle_light.position = Vector3(-0.005, 0.061, -0.46)
 	_muzzle_light.visible = false
 	gun_root.add_child(_muzzle_light)
+
+	# Bullet origin marker at the AKM muzzle brake tip (model (0, 0.085, 0.3515)
+	# rotated 180°, scaled 0.72, offset (-0.005, 0, -0.12) inside gun_root).
+	_muzzle_marker = Node3D.new()
+	_muzzle_marker.name = "Muzzle"
+	_muzzle_marker.position = Vector3(-0.005, 0.0612, -0.3731)
+	gun_root.add_child(_muzzle_marker)
 
 func _akm_material(set_name: String) -> StandardMaterial3D:
 	if _akm_mats.has(set_name):
@@ -280,13 +288,32 @@ func _try_fire() -> void:
 	FX.play("shot", -4.0, randf_range(0.94, 1.06))
 
 	var cam_basis := camera.global_transform.basis
-	var origin := camera.global_position
-	var dir := -cam_basis.z
+	var cam_origin := camera.global_position
+	var cam_dir := -cam_basis.z
 	var s := deg_to_rad((0.25 + spread) * aim_spread_scale)
-	dir = (dir + cam_basis.x * randf_range(-s, s) + cam_basis.y * randf_range(-s, s)).normalized()
+	cam_dir = (cam_dir + cam_basis.x * randf_range(-s, s) + cam_basis.y * randf_range(-s, s)).normalized()
 
 	var space := get_world_3d().direct_space_state
-	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * RANGE, BULLET_MASK)
+	# 1) Camera-centre ray: exactly where the crosshair lands.
+	var cam_q := PhysicsRayQueryParameters3D.create(cam_origin, cam_origin + cam_dir * RANGE, BULLET_MASK)
+	cam_q.exclude = [get_rid()]
+	cam_q.collide_with_areas = false
+	var cam_hit := space.intersect_ray(cam_q)
+	var aim_point: Vector3 = cam_origin + cam_dir * RANGE
+	if not cam_hit.is_empty():
+		aim_point = cam_hit.position
+
+	# 2) Bullet leaves the muzzle and travels toward that same point, so the
+	#    trajectory matches the crosshair at any distance without parallax.
+	var muzzle_pos := cam_origin + cam_dir * 0.5
+	if _muzzle_marker != null:
+		muzzle_pos = _muzzle_marker.global_position
+	var bullet_dir := aim_point - muzzle_pos
+	if bullet_dir.length() < 0.25:
+		bullet_dir = cam_dir
+	bullet_dir = bullet_dir.normalized()
+
+	var q := PhysicsRayQueryParameters3D.create(muzzle_pos, muzzle_pos + bullet_dir * RANGE, BULLET_MASK)
 	q.exclude = [get_rid()]
 	q.collide_with_areas = false
 	var hit := space.intersect_ray(q)
@@ -297,7 +324,7 @@ func _try_fire() -> void:
 			var person = col.get_meta("person")
 			var part: String = col.get_meta("part")
 			if is_instance_valid(person):
-				person.take_hit(part, hit_pos, dir, DAMAGE)
+				person.take_hit(part, hit_pos, bullet_dir, DAMAGE)
 			hit_person.emit()
 		else:
 			FX.wall_hit(hit_pos, hit.normal)

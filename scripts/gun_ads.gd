@@ -4,7 +4,16 @@ extends Node
 @export var enabled := true
 @export var aim_fov := 60.0
 @export var aim_speed := 12.0
-@export var sight_offset := Vector3(-0.24, 0.14, 0.12)
+# ADS pose derived from the AKM mesh's own iron sights, not eyeballed:
+#  - rear sight notch: model (0, 0.136, -0.076)
+#  - front sight post top: model (0, 0.136, 0.310)
+# The model is rotated 180° about Y (muzzle -Z), scaled 0.72 and offset
+# (-0.005, 0, -0.12) inside gun_root, so both sights sit at gun_root local
+# (-0.005, 0.09792) and the sight line is already parallel to -Z.
+# Removing the hip-fire rotation.y of -1.5° and placing gun_root at
+# (0.005, -0.09792, -0.18) puts the whole sight line on the camera's forward
+# axis through screen centre. sight_offset = target - GUN_BASE (0.24,-0.24,-0.42).
+@export var sight_offset := Vector3(-0.235, 0.14208, 0.24)
 @export var aimed_spread_multiplier := 0.55
 var player: CharacterBody3D
 var blend := 0.0
