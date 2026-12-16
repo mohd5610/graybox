@@ -4,6 +4,7 @@ extends Node3D
 const PersonScript := preload("res://scripts/person.gd")
 const PlayerScript := preload("res://scripts/player.gd")
 const HudScript := preload("res://scripts/hud.gd")
+const RagdollScript := preload("res://scripts/active_ragdoll.gd")
 
 const ARENA := 22.0
 const WALL_H := 10.0
@@ -15,6 +16,7 @@ var spawned_total := 0
 var downed := 0
 var _mats: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
+var active_ragdoll_on := false
 
 func _ready() -> void:
 	_rng.randomize()
@@ -169,6 +171,10 @@ func _spawn_person_at(pos: Vector3) -> Node3D:
 	person.position = pos
 	var d: Vector3 = player.global_position - pos
 	person.rotation.y = atan2(-d.x, -d.z)
+	var ctl: Node = RagdollScript.new()
+	ctl.enabled = active_ragdoll_on
+	person.add_child(ctl)
+	person.set_meta("ragdoll_ctl", ctl)
 	person.died.connect(_on_person_died)
 	people.append(person)
 	spawned_total += 1
@@ -191,6 +197,12 @@ func spawn_in_front() -> Node3D:
 	p.y = 0.0
 	return _spawn_person_at(p)
 
+func set_active_ragdoll(on: bool) -> void:
+	active_ragdoll_on = on
+	for p in people:
+		if is_instance_valid(p) and p.has_meta("ragdoll_ctl"):
+			p.get_meta("ragdoll_ctl").set_active(on)
+
 func clear_people() -> void:
 	for p in people:
 		if is_instance_valid(p):
@@ -208,6 +220,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				spawn_in_front()
 			KEY_X:
 				clear_people()
+			KEY_B:
+				set_active_ragdoll(not active_ragdoll_on)
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and DisplayServer.get_name() != "headless":
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED

@@ -30,13 +30,25 @@ func set_move(direction: Vector3, sprint := false) -> void:
 	desired_velocity = Vector3(direction.x, 0.0, direction.z).limit_length(1.0)
 	run = sprint
 
+func set_active(on: bool) -> void:
+	if on == enabled:
+		return
+	enabled = on
+	if not on and person != null and is_instance_valid(person) and person.has_method("_recover_pose"):
+		if person.state in ["active", "recover"] or mode in ["stand", "walk", "run", "stumble", "falling"]:
+			person._react_serial += 1
+			person.state = "recover"
+			person._recover_pose(person._all_attached(), 0.25, person._react_serial)
+		mode = "stand"
+		was_enabled = false
+
 func _physics_process(delta: float) -> void:
 	if not enabled or person == null or not person.is_inside_tree():
 		was_enabled = false
 		return
 	if not person.parts.has("pelvis") or not person.parts.has("torso"):
 		return
-	if person.dead or person.state == "dead" or person.state == "down" or person.state == "getup":
+	if person.dead or person.state in ["dead", "down", "getup", "recover", "stagger"]:
 		mode = "ragdoll"
 		return
 	if not was_enabled:
@@ -76,19 +88,21 @@ func _physics_process(delta: float) -> void:
 	gait_phase += delta * TAU * step_frequency * (1.55 if run else 1.0) * clampf(horizontal_speed / maxf(walk_speed, 0.1), 0.25, 1.8)
 	var moving := desired_velocity.length() > 0.1 and not unstable
 	for side in ["l", "r"]:
-		var name := "thigh_" + side
-		if not person.parts.has(name) or person.part_detached[name]:
+		var side_s: String = str(side)
+		var bone_name: String = "thigh_" + side_s
+		if not person.parts.has(bone_name) or person.part_detached[bone_name]:
 			continue
-		var thigh: RigidBody3D = person.parts[name]
-		var sign_side := 1.0 if side == "l" else -1.0
-		var target_angle := sin(gait_phase + (0.0 if side == "l" else PI)) * step_amplitude * (1.35 if run else 1.0) if moving else 0.0
-		var relative_angle := (pelvis.global_transform.basis.inverse() * thigh.global_transform.basis).get_euler().x
-		var relative_speed := thigh.angular_velocity.dot(pelvis.global_transform.basis.x) - pelvis.angular_velocity.dot(pelvis.global_transform.basis.x)
+		var thigh: RigidBody3D = person.parts[bone_name]
+		var sign_side := 1.0 if side_s == "l" else -1.0
+		var target_angle := sin(gait_phase + (0.0 if side_s == "l" else PI)) * step_amplitude * (1.35 if run else 1.0) if moving else 0.0
+		var relative_angle: float = (pelvis.global_transform.basis.inverse() * thigh.global_transform.basis).get_euler().x
+		var relative_speed: float = thigh.angular_velocity.dot(pelvis.global_transform.basis.x) - pelvis.angular_velocity.dot(pelvis.global_transform.basis.x)
 		var drive := clampf((target_angle - relative_angle) * 12.0 - relative_speed * 2.5, -18.0, 18.0)
 		thigh.apply_torque(pelvis.global_transform.basis.x * drive * thigh.mass)
-		if unstable and person.parts.has("upperarm_" + side):
-			var arm: RigidBody3D = person.parts["upperarm_" + side]
-			if not person.part_detached["upperarm_" + side]:
+		var arm_name: String = "upperarm_" + side_s
+		if unstable and person.parts.has(arm_name):
+			var arm: RigidBody3D = person.parts[arm_name]
+			if not person.part_detached[arm_name]:
 				arm.apply_torque(pelvis.global_transform.basis.z * sign_side * arm.mass * 3.0)
 	if unstable and stumble_time > 0.65:
 		# Existing Person knockdown/recovery remains the authoritative fallback.

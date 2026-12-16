@@ -36,6 +36,7 @@ var fire_cd := 0.0
 var reload_t := 0.0
 var flash_t := 0.0
 var spread := 0.0
+var aim_spread_scale := 1.0
 var kick := 0.0
 var kick_pitch := 0.0
 var pitch := 0.0
@@ -65,6 +66,7 @@ func _ready() -> void:
 	add_child(camera)
 
 	_build_gun()
+	add_child(preload("res://scripts/gun_ads.gd").new())
 
 func _register_actions() -> void:
 	_keys("move_forward", [KEY_W])
@@ -280,7 +282,7 @@ func _try_fire() -> void:
 	var cam_basis := camera.global_transform.basis
 	var origin := camera.global_position
 	var dir := -cam_basis.z
-	var s := deg_to_rad(0.25 + spread)
+	var s := deg_to_rad((0.25 + spread) * aim_spread_scale)
 	dir = (dir + cam_basis.x * randf_range(-s, s) + cam_basis.y * randf_range(-s, s)).normalized()
 
 	var space := get_world_3d().direct_space_state

@@ -6,7 +6,7 @@ This is an **opt-in prototype**, not a completed or validated locomotion system.
 
 Add `scripts/active_ragdoll.gd` as a child node script on a Person instance. Enable its `enabled` export, then call `set_move(Vector3(0,0,-1))` or `set_move(Vector3(0,0,-1), true)` for running. Do not enable it on every dummy until physics stability has been measured.
 
-Run `godot --headless --path . -s res://tools/active_ragdoll_bench.gd` to print a basic six-second smoke benchmark. A real acceptance test still needs joint limit, penetration, settle, fall/recovery and FPS metrics.
+Run `godot --headless --path . res://tools/active_ragdoll_bench.tscn` to print a basic six-second smoke benchmark. A real acceptance test still needs joint limit, penetration, settle, fall/recovery and FPS metrics.
 
 ## Known gaps
 

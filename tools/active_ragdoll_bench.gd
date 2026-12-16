@@ -1,15 +1,15 @@
-extends SceneTree
-## Usage: godot --headless --path . -s res://tools/active_ragdoll_bench.gd
+extends Node
+## Usage: godot --headless --path . res://tools/active_ragdoll_bench.tscn
 ## Smoke benchmark: measures balance and horizontal movement, not visual quality.
 const PERSON = preload("res://scripts/person.gd")
 const CONTROLLER = preload("res://scripts/active_ragdoll.gd")
 
-func _initialize() -> void:
+func _ready() -> void:
 	call_deferred("_run")
 
 func _run() -> void:
 	var scene := Node3D.new()
-	root.add_child(scene)
+	add_child(scene)
 	var floor_body := StaticBody3D.new()
 	scene.add_child(floor_body)
 	var floor_shape := CollisionShape3D.new()
@@ -19,12 +19,12 @@ func _run() -> void:
 	floor_shape.position.y = -0.2
 	floor_body.add_child(floor_shape)
 	var person := PERSON.new()
-	person.position = Vector3(0, 0.15, 0)
+	person.position = Vector3(0, 0.0, 0)
 	scene.add_child(person)
 	var controller := CONTROLLER.new()
 	controller.enabled = true
 	person.add_child(controller)
-	await physics_frame
+	await get_tree().physics_frame
 	var max_tilt := 0.0
 	var sum_speed := 0.0
 	var frames := 0
@@ -35,7 +35,7 @@ func _run() -> void:
 			controller.set_move(Vector3(0, 0, -1), true)
 		else:
 			controller.set_move(Vector3.ZERO)
-		await physics_frame
+		await get_tree().physics_frame
 		var m := controller.metrics()
 		max_tilt = maxf(max_tilt, float(m.tilt_deg))
 		sum_speed += float(m.speed)
@@ -43,4 +43,4 @@ func _run() -> void:
 		if person.dead:
 			break
 	print("ACTIVE_RAGDOLL_BENCH frames=%d max_tilt_deg=%.2f mean_speed=%.2f final_mode=%s" % [frames, max_tilt, sum_speed / maxf(frames, 1), controller.mode])
-	quit(0)
+	get_tree().quit(0)

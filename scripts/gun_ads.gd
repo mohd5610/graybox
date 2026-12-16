@@ -11,6 +11,9 @@ var blend := 0.0
 var base_fov := 82.0
 
 func _ready() -> void:
+	# Run after Player._process so the ADS offset is added on top of the
+	# freshly reset gun_root position (base + recoil kick) each frame.
+	process_priority = 10
 	player = get_parent() as CharacterBody3D
 	if player == null:
 		push_warning("gun_ads.gd must be a child of Player")
@@ -27,11 +30,10 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if player == null or not is_instance_valid(player) or not player.camera or not player.gun_root:
 		return
-	var aiming := enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim") and not player.reloading
+	var aiming: bool = enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim") and not player.reloading
 	blend = move_toward(blend, 1.0 if aiming else 0.0, delta * aim_speed)
 	var t := blend * blend * (3.0 - 2.0 * blend)
 	player.camera.fov = lerpf(base_fov, aim_fov, t)
 	player.gun_root.position += sight_offset * t
 	player.gun_root.rotation.y = lerpf(deg_to_rad(-1.5), 0.0, t)
-	if aiming:
-		player.spread *= lerpf(1.0, aimed_spread_multiplier, t)
+	player.aim_spread_scale = lerpf(1.0, aimed_spread_multiplier, t)
