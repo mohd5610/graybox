@@ -37,7 +37,7 @@ static func build_plan(part: String, intensity: String, direction: String, style
 	if not PARTS.has(part) or not INTENSITIES.has(intensity) or not DIRECTIONS.has(direction) or not STYLES.has(style):
 		return {}
 	var level: int = INTENSITIES.find(intensity)
-	var strength := [0.18, 0.38, 0.68, 1.0][level]
+	var strength: float = [0.18, 0.38, 0.68, 1.0][level]
 	var side := -1.0 if part.ends_with("_l") else 1.0
 	var arm := part.begins_with("upperarm") or part.begins_with("forearm") or part.begins_with("hand")
 	var leg := part.begins_with("thigh") or part.begins_with("shin") or part.begins_with("foot")
