@@ -1,5 +1,7 @@
 extends Node3D
 ## A gray humanoid built from jointed rigid bodies (Roblox-style Rthro dummy model).
+const Reactions := preload("res://scripts/dummy_reactions.gd")
+const ReactionControllerScript := preload("res://scripts/reaction_controller.gd")
 ## Every body part has its own health. Hits spray blood, leave wounds and
 ## stagger the limb. Destroyed limbs snap off; vital parts (head, torso,
 ## pelvis) collapse the whole body into a ragdoll.
@@ -70,6 +72,7 @@ var state := "idle"                 # idle | stagger | recover | down | dead | g
 var _loose: Dictionary = {}         # parts currently staggering (unfrozen)
 var _skin_mat: StandardMaterial3D
 var _tween: Tween
+var _reaction_ctl: Node
 var _react_serial := 0
 var _recent_dmg := 0.0
 var _last_speed: Dictionary = {}    # name -> speed recorded last physics frame
@@ -173,6 +176,11 @@ func _ready() -> void:
 		visor.material_override = _make_dark_mat()
 		visor.position = Vector3(0.0, hsize.y * 0.07, -hsize.z * 0.48)
 		head.add_child(visor)
+
+	# Torque-driven muscle controller for hit reactions and injury holds.
+	_reaction_ctl = ReactionControllerScript.new()
+	_reaction_ctl.name = "ReactionController"
+	add_child(_reaction_ctl)
 
 func _make_dark_mat() -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -316,6 +324,47 @@ func _on_body_entered(_other: Node, pname: String) -> void:
 
 # ---------------------------------------------------------------- damage
 
+## Play one of the 12 hand-authored reaction scenarios by id (used by the
+## reaction benchmark/viewer). Does not bypass gameplay rules for the
+## head:critical scenario: it runs the real hit pipeline and ragdolls.
+func play_reaction(id: String) -> bool:
+	if dead or ragdoll or not parts.has("torso"):
+		return false
+	var plan: Dictionary = Reactions.build_designed(id)
+	if plan.is_empty():
+		return false
+	var bits := id.split(":")
+	if bits.size() != 4:
+		return false
+	var part: String = bits[0]
+	var intensity: String = bits[1]
+	var direction: String = bits[2]
+	if not parts.has(part):
+		return false
+	var side_x := 1.0 if part.ends_with("_l") else -1.0
+	var dir_local: Vector3
+	var hit_offset: Vector3
+	match direction:
+		"front":
+			dir_local = Vector3(0, 0, 1)
+			hit_offset = Vector3(0, 0, -0.12)
+		"back":
+			dir_local = Vector3(0, 0, -1)
+			hit_offset = Vector3(0, 0, 0.12)
+		_:
+			dir_local = Vector3(-side_x, 0, 0)
+			hit_offset = Vector3(side_x * 0.12, 0, 0)
+	var hit_world: Vector3 = parts[part].global_position + global_transform.basis * hit_offset
+	var dir_world: Vector3 = global_transform.basis * dir_local
+	if bool(plan.get("ragdoll_priority", false)):
+		take_hit(part, hit_world, dir_world, 38.0)
+		return true
+	if state != "idle":
+		return false
+	var dmg_by := {"light": 8.0, "medium": 22.0, "heavy": 40.0, "critical": 80.0}
+	_stagger(part, hit_world, dir_world, float(dmg_by.get(intensity, 8.0)), plan)
+	return true
+
 func take_hit(part_name: String, world_pos: Vector3, dir: Vector3, damage: float) -> void:
 	if not parts.has(part_name):
 		return
@@ -406,10 +455,20 @@ func _reaction_set(pname: String) -> Array:
 			res.append(n)
 	return res
 
-func _stagger(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
+func _choose_reaction_style(pname: String, intensity: String) -> String:
+	var base := pname.get_slice("_", 0)
+	if intensity in ["heavy", "critical"] and base in ["upperarm", "forearm", "thigh", "shin"]:
+		return "guard"
+	if intensity == "light" and base in ["hand", "foot"]:
+		return "recover"
+	return "flinch"
+
+func _stagger(pname: String, world_pos: Vector3, dir: Vector3, dmg: float, forced_plan: Dictionary = {}) -> void:
 	_react_serial += 1
 	var serial := _react_serial
 	_cancel_tween()
+	if _reaction_ctl != null:
+		_reaction_ctl.cancel(true)
 	state = "stagger"
 	_flail_t = 0.0
 	var group := _reaction_set(pname)
@@ -427,7 +486,11 @@ func _stagger(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> vo
 		target = "torso" if group.has("torso") else (group[0] if group.size() > 0 else "")
 	if target != "":
 		var body: RigidBody3D = parts[target]
-		var v := clampf(dmg * 0.05, 0.35, 1.9)
+		# The torque controller owns the animated reaction, so keep the initial
+		# physical impulse small enough for the PD joints to track the tracks.
+		var v: float = clampf(dmg * 0.05, 0.35, 1.9)
+		if _reaction_ctl != null:
+			v = clampf(dmg * 0.02, 0.12, 0.6)
 		var imp := dir * v * maxf(body.mass, 0.8) * 1.15 + Vector3.UP * v * 0.22 * maxf(body.mass, 0.8)
 		var off := world_pos - body.global_position if target == pname else Vector3.ZERO
 		body.apply_impulse(imp, off)
@@ -436,7 +499,25 @@ func _stagger(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> vo
 		var torso: RigidBody3D = parts["torso"]
 		if not torso.freeze:
 			var sway := clampf(dmg * 0.03, 0.15, 1.0) * torso.mass * 0.45
+			if _reaction_ctl != null:
+				sway = clampf(dmg * 0.012, 0.05, 0.35) * torso.mass * 0.45
 			torso.apply_central_impulse(dir * sway + Vector3.UP * sway * 0.25)
+	# choose the reaction plan (designed tracks or procedural fallback)
+	var plan: Dictionary = forced_plan
+	if plan.is_empty():
+		var local_hit: Vector3 = global_transform.affine_inverse() * world_pos
+		var intensity: String = Reactions.classify_intensity(dmg)
+		var direction: String = Reactions.classify_direction(local_hit)
+		var style: String = _choose_reaction_style(pname, intensity)
+		plan = Reactions.build_plan(pname, intensity, direction, style)
+	if _reaction_ctl != null and not plan.is_empty():
+		var all_parts: Array = group.duplicate()
+		for p in plan.get("parts", []):
+			if parts.has(p) and not part_detached.get(p, true) and not part_destroyed.get(p, true) and not all_parts.has(p):
+				all_parts.append(p)
+		_reaction_ctl.play(plan, all_parts, dir, world_pos, dmg)
+		return
+	# fallback without the torque controller: original impulse + tween recovery
 	await get_tree().create_timer(STAGGER_TIME).timeout
 	if serial != _react_serial or state != "stagger" or dead:
 		return
@@ -545,6 +626,8 @@ func _knockdown(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> 
 	_react_serial += 1
 	var serial := _react_serial
 	_cancel_tween()
+	if _reaction_ctl != null:
+		_reaction_ctl.cancel(false)
 	state = "down"
 	ragdoll = true
 	_loose.clear()
@@ -605,6 +688,8 @@ func _stand_up(serial: int) -> void:
 		b.linear_velocity = Vector3.ZERO
 		b.angular_velocity = Vector3.ZERO
 		b.freeze = true
+	if _reaction_ctl != null:
+		_reaction_ctl.on_stand_up()
 
 # ---------------------------------------------------------------- destruction
 
@@ -681,6 +766,9 @@ func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := ""
 		died.emit(self)
 	_react_serial += 1
 	_cancel_tween()
+	if _reaction_ctl != null:
+		_reaction_ctl.cancel(false)
+		_reaction_ctl.clear_injuries()
 	ragdoll = true
 	state = "dead"
 	for n in parts:
