@@ -29,6 +29,7 @@ const Animator := preload("res://scripts/body_animator.gd")
 const Muscles := preload("res://scripts/muscle_driver.gd")
 const Getup := preload("res://scripts/getup_motion.gd")
 const Locomotion := preload("res://scripts/locomotion.gd")
+const BodyAudio := preload("res://scripts/body_audio.gd")
 
 const SKIN_COLOR := Color(0.5, 0.51, 0.54)
 const SKIN_DARK := Color(0.36, 0.37, 0.4)
@@ -94,6 +95,7 @@ var _loco_xf = null                 # node transform last written by the locomot
 
 var _skin_mat: StandardMaterial3D
 var gfx                             # PersonGore: skin blood, spray, pools, smears
+var audio                           # BodyAudio: voice, breathing, footsteps
 var _recent_dmg := 0.0              # torso
 var _pelvis_dmg := 0.0
 var _leg_dmg := {"l": 0.0, "r": 0.0}
@@ -291,6 +293,12 @@ func _ready() -> void:
 	loco = Locomotion.new(rig, height)
 	# everyone stands and walks a little differently
 	loco.vary(rng)
+	# blood on the floor takes the feet away; the steps are heard
+	loco.grip_at = _ground_grip
+	loco.on_step = _on_step
+	loco.on_slip = _on_slip
+	audio = BodyAudio.new(self)
+	audio.attach()
 	if ai_enabled:
 		_enable_ai()
 	# start in the animated stance right away (no pop on the first frame)
@@ -441,6 +449,8 @@ func _camera_local():
 
 func _physics_process(delta: float) -> void:
 	_clock += delta
+	if audio != null:
+		audio.tick(delta)
 	_recent_dmg = maxf(0.0, _recent_dmg - delta * RECENT_DECAY)
 	_pelvis_dmg = maxf(0.0, _pelvis_dmg - delta * RECENT_DECAY)
 	for s in _leg_dmg:
@@ -487,6 +497,30 @@ func _standing_tick(delta: float) -> void:
 	_apply_pose(anim.update(delta))
 	if loco.fall_request and not ragdoll and not dead:
 		_stumble_fall()
+
+## How much grip the floor has here: blood turns it slick.
+func _ground_grip(pos: Vector3) -> float:
+	if gfx == null or gfx.gore == null:
+		return 1.0
+	var wet: float = gfx.gore.blood_at(pos, 0.14)
+	return clampf(1.0 - wet * 0.85, 0.0, 1.0)
+
+func _on_step(pos: Vector3, _foot: String, speed: float) -> void:
+	if audio == null or speed < 0.25:
+		return
+	var wet := 0.0
+	if gfx != null and gfx.gore != null:
+		wet = gfx.gore.blood_at(pos, 0.14)
+	audio.step(wet)
+
+## A foot slid on blood: the person has to catch themselves.
+func _on_slip(pos: Vector3, severity: float, _foot: String) -> void:
+	if gfx != null and gfx.gore != null:
+		gfx.gore.smear(pos, loco.com_v.normalized(), 0.05 + severity * 0.08, 0.35 * clampf(severity, 0.2, 1.0), 0.5)
+	if audio != null:
+		audio.play("step_blood", -4.0 - severity * 4.0, rng.randf_range(0.9, 1.05))
+	if ai != null:
+		ai.on_slip(severity)
 
 ## Plant the locomotion at the node's current transform (stance feet).
 func _sync_loco() -> void:
@@ -565,7 +599,12 @@ func _physics_phase(delta: float) -> void:
 	var act := false
 	if _floor_next < 0.0:
 		var wait := DOWN_GETUP_DELAY * float(traits.getup) + _floor_t
-		act = (_phys_t > wait and _rest_t > 0.45) or _phys_t > DOWN_FORCE_GETUP + _floor_t
+		var settled: bool = _phys_t > wait and _rest_t > 0.45
+		# A body that cannot stand still tries to roll or crawl: its own
+		# writhing keeps it from ever going still, so waiting for the forced
+		# timer would leave it lying there doing nothing for six seconds.
+		var restless: bool = _phys_t > wait + 1.2 and not _legs_can_stand()
+		act = settled or restless or _phys_t > DOWN_FORCE_GETUP + _floor_t
 	else:
 		# later tries: after the pause, once still (or a little later anyway,
 		# a writhing body never quite comes to rest)
@@ -708,6 +747,12 @@ func _hurt(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 	if gfx != null:
 		gfx.on_hit(pname, world_pos, dir, dmg, _thickness(pname, dir))
 	FX.play("squelch", randf_range(-8.0, -4.0), randf_range(0.85, 1.2))
+	if audio != null and not part_detached[pname]:
+		var snd: String = audio.pain(dmg, pname)
+		if snd == "shout":
+			# a shout carries: people close by come fully alert, people across
+			# the arena only prick up their ears (the AI weighs it by distance)
+			load("res://scripts/dummy_ai.gd").report_noise(global_position, 1.8)
 	_add_wound(body, world_pos, dir, dmg)
 	if not part_detached[pname]:
 		_add_bleed(pname, world_pos, dmg)
@@ -1013,6 +1058,8 @@ func _nudge_upper(d: Vector3, speed: float, extra: Vector3) -> void:
 func _start_getup(mode := "getup") -> void:
 	if dead or not ragdoll:
 		return
+	if audio != null:
+		audio.effort(mode)
 	if mode != "crawl":
 		if not can_get_up:
 			return
@@ -1377,12 +1424,19 @@ func _floor_tone() -> float:
 	var hurt := _floor_hurt() * _writhe_in
 	return (0.12 + hurt * 0.16) * clampf(blood / 0.7, 0.35, 1.0)
 
-## Decide what a living body on the floor does next.
-func _floor_action() -> void:
-	var legs_ok := can_get_up
+## True when the body still has the whole set of bones it needs to push
+## itself up on.
+func _legs_can_stand() -> bool:
+	if not can_get_up:
+		return false
 	for n in ["thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r", "pelvis", "torso"]:
 		if part_detached.get(n, true):
-			legs_ok = false
+			return false
+	return true
+
+## Decide what a living body on the floor does next.
+func _floor_action() -> void:
+	var legs_ok := _legs_can_stand()
 	var drag := _drag_leg()
 	var weak := blood < BLOOD_KNEEL
 	var prone := _is_prone()
@@ -1832,6 +1886,8 @@ func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := ""
 			death_reason = "LEG BLOWN OFF"
 		else:
 			death_reason = "KILLED"
+		if audio != null:
+			audio.death()
 		died.emit(self)
 		gore_event.emit(death_reason, "")
 		load("res://scripts/dummy_ai.gd").report_casualty(global_position, true)
