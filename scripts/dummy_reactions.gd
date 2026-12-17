@@ -316,6 +316,24 @@ static func _fit_tracks(tracks: Dictionary) -> Dictionary:
 		out[n] = copy
 	return out
 
+## Peak angular speed in the opening quarter second, in degrees per second.
+## Damage should scale how fast the body is hit, not only how far it ends up,
+## so hand-authored plans are held to the same onset the procedural ladder
+## produces for their intensity.
+static func _onset_speed(tracks: Dictionary, window := 0.25) -> float:
+	var dt := 1.0 / 120.0
+	var prev := {}
+	var best := 0.0
+	var t := 0.0
+	while t <= window:
+		for n in tracks:
+			var v: Vector3 = sample_tracks(tracks, t, n)
+			if prev.has(n):
+				best = maxf(best, (v - (prev[n] as Vector3)).length() / dt)
+			prev[n] = v
+		t += dt
+	return best
+
 ## Largest authored rotation in a plan, in degrees. Used to compare how much
 ## a plan actually moves the body.
 static func _track_peak(tracks: Dictionary) -> float:
@@ -349,6 +367,19 @@ static func _assemble(id: String, part: String, intensity: String, direction: St
 					for key in tracks[n]:
 						scaled.append([key[0], Vector3(key[1]) * k_scale])
 					tracks[n] = scaled
+			# Same idea for how fast the body is hit: a heavy hand-authored
+			# reaction that eases in slower than a medium one reads backwards.
+			# Playing it faster keeps the authored shape and timing order, it
+			# just hits harder, which is what more damage should feel like.
+			var want_speed: float = _onset_speed(ref.get("tracks", {}))
+			var have_speed: float = _onset_speed(tracks)
+			if have_speed > 0.01 and want_speed > 0.01 and have_speed < want_speed:
+				var k_time: float = maxf(have_speed / want_speed, 0.45)
+				for n in tracks:
+					var faster: Array = []
+					for key in tracks[n]:
+						faster.append([float(key[0]) * k_time, key[1]])
+					tracks[n] = faster
 	for k in tracks:
 		if not parts.has(k):
 			parts.append(k)
@@ -419,6 +450,12 @@ static func build_plan(part: String, intensity: String, direction: String, style
 		else:
 			targets[primary] = Vector3(0.30 * strength, 0.0, side * 0.12 * strength)
 		targets["torso"] = Vector3(0.18 * strength, 0.0, -side * 0.15 * strength)
+	elif primary == "head":
+		# A hit on the head used to be overwritten by the generic head
+		# follow-through below, which left it a small nod the wrong way. The
+		# head is light and on the end of the spine, so it snaps.
+		targets["head"] = Vector3(0.30 * strength, 0.0, side * 0.10 * strength)
+		targets["torso"] = Vector3(0.12 * strength, 0.0, 0.0)
 	else:
 		targets[primary] = Vector3(0.28 * strength, 0.0, side * 0.08 * strength)
 		targets["head"] = Vector3(-0.12 * strength, 0.0, 0.0)
@@ -443,18 +480,46 @@ static func build_plan(part: String, intensity: String, direction: String, style
 			targets[key] = targets[key] * 0.45
 	var dur: float = float(DURATION.get(intensity, 0.85))
 	var tracks := {}
+	# Impact timing by style. Flinch and guard whip with the hit: the struck
+	# part arrives in 70 ms and swings back through a counter-motion. Recover
+	# is a braced body absorbing the hit, so it arrives later, rounds over and
+	# settles without overshoot. Otherwise recover was just a quieter flinch,
+	# the same animation scaled down.
+	var swing := -0.36
+	var t_imp := 0.07
+	var t_mid := 0.24
+	if style == "recover":
+		swing = 0.0
+		t_imp = 0.15
+		t_mid = 0.40
+	elif style == "guard":
+		# a hard hit snaps the guard up; a graze brings it up lazily. Without
+		# this the protective pose arrived in 70 ms at every severity, so a
+		# light hit moved as fast as a heavy one.
+		t_imp += (1.0 - clampf(strength, 0.0, 1.0)) * 0.06
 	for key in targets:
 		var deg: Vector3 = targets[key] * (180.0 / PI)
 		var sway: Vector3 = deg * 2.4
-		tracks[key] = [[0.0, Vector3.ZERO], [0.07, deg], [0.24, deg * 0.55], [0.46, -sway * 0.15], [dur, Vector3.ZERO]]
-	# secondary: torso counter-sway and delayed head follow-through
+		if is_zero_approx(swing):
+			tracks[key] = [[0.0, Vector3.ZERO], [t_imp, deg], [t_mid, deg * 0.55], [dur, Vector3.ZERO]]
+		else:
+			tracks[key] = [[0.0, Vector3.ZERO], [t_imp, deg], [t_mid, deg * 0.55], [0.46, -sway * 0.15], [dur, Vector3.ZERO]]
+	# Secondary motion: torso counter-sway and delayed head follow-through.
+	# Their timing rides on the same impact clock as the struck part, so a
+	# braced recover doesn't whip its trunk before the limb it is protecting.
+	var t_trunk: float = t_imp * 1.7
+	var t_trunk2: float = t_mid * 1.3
+	var t_trunk3: float = minf(0.55, dur * 0.85)
+	var t_head: float = t_imp * 1.85
+	var t_head2: float = t_mid * 1.1
+	var t_head3: float = minf(0.50, dur * 0.8)
 	if not tracks.has("torso") and primary != "torso":
 		var d: Vector3 = targets.get(primary, Vector3.ZERO) * (180.0 / PI)
-		tracks["torso"] = [[0.0, Vector3.ZERO], [0.12, -d * 0.18], [0.32, -d * 0.08], [0.55, d * 0.05], [dur, Vector3.ZERO]]
+		tracks["torso"] = [[0.0, Vector3.ZERO], [t_trunk, -d * 0.18], [t_trunk2, -d * 0.08], [t_trunk3, d * 0.05], [dur, Vector3.ZERO]]
 	if not tracks.has("head") and primary != "head":
 		var d2: Vector3 = targets.get(primary, Vector3.ZERO) * (180.0 / PI)
 		var hd: Vector3 = Vector3(-d2.x * 0.35, -d2.y * 0.2, -d2.z * 0.2)
-		tracks["head"] = [[0.0, Vector3.ZERO], [0.13, Vector3.ZERO], [0.26, hd], [0.50, hd * 0.3], [dur, Vector3.ZERO]]
+		tracks["head"] = [[0.0, Vector3.ZERO], [t_head, Vector3.ZERO], [t_head2, hd], [t_head3, hd * 0.3], [dur, Vector3.ZERO]]
 	# opposite-side protective reach for guard style on a limb
 	if style == "guard":
 		var arm_name: String = "upperarm_r" if part.ends_with("_l") else "upperarm_l"

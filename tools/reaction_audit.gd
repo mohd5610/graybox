@@ -191,10 +191,10 @@ func _audit_plans() -> int:
 				continue
 			groups += 1
 			var dmin := minf(_traj_diff(tf, tb), minf(_traj_diff(tf, ts), _traj_diff(tb, ts)))
-			if dmin < 3.0:
+			if dmin < 0.15:
 				same_dir += 1
 			var smin := minf(_traj_diff(tf, tg), minf(_traj_diff(tf, tr), _traj_diff(tg, tr)))
-			if smin < 3.0:
+			if smin < 0.15:
 				same_style += 1
 	print("REACTION_AUDIT indistinguishable_direction=%d/%d indistinguishable_style=%d/%d" % [same_dir, groups, same_style, groups])
 
@@ -275,9 +275,23 @@ func _trajectory(part: String, intensity: String, direction: String, style: Stri
 		out[i] = row
 	return out
 
-## Largest difference (deg) between two trajectories over every part and time.
+## Largest difference between two trajectories over every part and time, as a
+## fraction of how far either one moves. Comparing raw degrees would call two
+## small reactions identical simply because neither moves much, which mixes up
+## "this is the same motion" with "this motion is subtle".
 func _traj_diff(a: Dictionary, b: Dictionary) -> float:
 	var worst := 0.0
+	var peak := 2.0
+	for i in a:
+		if not a[i] is Dictionary:
+			continue
+		for k in a[i]:
+			peak = maxf(peak, (a[i][k] as Vector3).length())
+	for i in b:
+		if not b[i] is Dictionary:
+			continue
+		for k in b[i]:
+			peak = maxf(peak, (b[i][k] as Vector3).length())
 	for i in a:
 		if not b.has(i):
 			continue
@@ -292,7 +306,7 @@ func _traj_diff(a: Dictionary, b: Dictionary) -> float:
 			var va: Vector3 = ra.get(k, Vector3.ZERO)
 			var vb: Vector3 = rb.get(k, Vector3.ZERO)
 			worst = maxf(worst, (va - vb).length())
-	return worst
+	return worst / peak
 
 func _report_list(label: String, unit: String, rows: Array, limit: float) -> void:
 	rows.sort_custom(func(a, b): return float(a[2]) > float(b[2]))

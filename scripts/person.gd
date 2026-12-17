@@ -63,12 +63,12 @@ const IMPACT_MIN_SPEED := 2.0      # m/s at which a body slam makes a sound
 const IMPACT_SPLAT_SPEED := 3.0    # m/s for torso/head/pelvis to splat blood
 const BULLET_IMPULSE := 5.6        # N*s, momentum of a 7.62x39 round (7.9 g at 715 m/s)
 
-static var _wound_mat: StandardMaterial3D
+static var _wound_mats: Array = []      # one material per hole variant
 static var _wound_mesh: QuadMesh
-static var _wound_tex: ImageTexture
 # every body carries a bounded number of holes; the oldest is recycled so a
 # long fight cannot keep growing the scene
 const MAX_WOUNDS := 40
+const WOUND_VARIANTS := 4
 var _wounds: Array = []
 static var _model: Dictionary = {}
 static var _part_meshes: Dictionary = {}
@@ -233,16 +233,18 @@ func _ready() -> void:
 	_skin_mat.albedo_color = Color(SKIN_COLOR.r + shade, SKIN_COLOR.g + shade, SKIN_COLOR.b + shade * 0.8)
 	_skin_mat.roughness = 0.62
 	_skin_mat.metallic_specular = 0.35
-	if _wound_mat == null:
-		_wound_tex = _make_wound_texture()
+	if _wound_mats.is_empty():
 		_wound_mesh = QuadMesh.new()
 		_wound_mesh.size = Vector2.ONE
-		_wound_mat = StandardMaterial3D.new()
-		_wound_mat.albedo_texture = _wound_tex
-		_wound_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_wound_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_wound_mat.roughness = 0.42
-		_wound_mat.metallic_specular = 0.55
+		# four different tears so a body full of holes does not look stamped
+		for v in WOUND_VARIANTS:
+			var m := StandardMaterial3D.new()
+			m.albedo_texture = _make_wound_texture(v)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			m.roughness = 0.42
+			m.metallic_specular = 0.55
+			_wound_mats.append(m)
 
 	for pname in part_defs:
 		parts[pname] = _make_part(pname, part_defs[pname])
@@ -1389,19 +1391,87 @@ func _floor_action() -> void:
 		return
 	if _getup_tries >= 2 and rng.randf() < 0.15:
 		_getup_tries = 0
-	if legs_ok and not weak and (drag == "" or _getup_tries > 0 or rng.randf() < 0.6):
-		_start_getup("getup")
+	# a body that is whole, has the strength and has room above it simply gets
+	# up; everything else is a choice between standing, rolling, crawling and
+	# lying still, and that choice follows what is actually wrong with it
+	var headroom := _headroom()
+	match _choose_recovery(legs_ok, weak, drag, prone, headroom):
+		"getup":
+			# a body short of blood tries anyway, and sometimes gives out
+			_start_getup("fail" if weak else "getup")
+		"crawl":
+			_start_getup("crawl")
+		"roll":
+			_roll_over("front" if drag != "" else "side")
+		_:
+			pass
+	if state == "getup" or _roll_t > 0.0:
 		return
-	if legs_ok and blood >= BLOOD_COLLAPSE and _getup_tries < 2 and rng.randf() < 0.7:
-		_start_getup("fail" if weak else "getup")
-		return
-	if prone and blood > BLOOD_DEATH + 0.05 and not part_detached.get("torso", true) and rng.randf() < 0.8:
-		_start_getup("crawl")
-		if state == "getup":
-			return
-	elif not prone and blood > 0.38 and rng.randf() < 0.6:
-		_roll_over("front" if drag != "" and rng.randf() < 0.6 else "side")
 	_floor_next = _phys_t + rng.randf_range(1.8, 3.6)
+
+## What a downed body does next. A whole, strong body with room above it just
+## gets up; everything else is weighed by what is actually wrong with it.
+func _choose_recovery(legs_ok: bool, weak: bool, drag: String, prone: bool, headroom: float) -> String:
+	if legs_ok and not weak and drag == "" and headroom > 1.15:
+		return "getup"
+	return _weighted_pick(_recovery_weights(legs_ok, weak, drag, prone, headroom))
+
+## How far the space above the chest goes before it hits something, so a body
+## that came down under a table or against a wall does not try to stand up
+## through it. Returns a large number when there is nothing overhead.
+func _headroom() -> float:
+	if not is_inside_tree() or part_detached.get("torso", true) or not parts.has("torso"):
+		return 9.0
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return 9.0
+	var b: RigidBody3D = parts["torso"]
+	var from: Vector3 = b.global_position + Vector3.UP * 0.3
+	var q := PhysicsRayQueryParameters3D.create(from, from + Vector3.UP * 2.5)
+	var skip: Array[RID] = []
+	for n in parts:
+		if parts[n] is CollisionObject3D:
+			skip.append((parts[n] as CollisionObject3D).get_rid())
+	q.exclude = skip
+	var hit := space.intersect_ray(q)
+	if hit.is_empty():
+		return 9.0
+	return maxf(0.0, (hit["position"] as Vector3).y - b.global_position.y)
+
+## Weights for the four things a downed body can do next. Standing needs whole
+## legs, some blood and room above; crawling needs to be face down and drags a
+## wrecked leg behind; rolling gets a body off its back when standing is out of
+## the question; lying still is what a badly bleeding body mostly does.
+func _recovery_weights(legs_ok: bool, weak: bool, drag: String, prone: bool, headroom: float) -> Dictionary:
+	var torso_ok: bool = not part_detached.get("torso", true)
+	var w := {"getup": 0.0, "crawl": 0.0, "roll": 0.0, "rest": 0.3}
+	if legs_ok:
+		w.getup = (1.0 if not weak else 0.8) * clampf(1.0 - 0.35 * float(_getup_tries), 0.2, 1.0)
+		w.getup *= 0.05 if headroom < 1.15 else 1.0
+		w.getup *= 0.55 if drag != "" else 1.0
+	if prone and torso_ok:
+		w.crawl = 0.9 + (0.8 if drag != "" else 0.0)
+	if not prone and torso_ok and not part_detached.get("pelvis", true):
+		w.roll = 0.55
+		if not legs_ok or headroom < 1.15 or drag != "":
+			w.roll += 0.7
+	if weak:
+		w.rest += 0.55
+	return w
+
+func _weighted_pick(w: Dictionary) -> String:
+	var total := 0.0
+	for k in w:
+		total += maxf(float(w[k]), 0.0)
+	if total <= 0.0:
+		return "rest"
+	var r := rng.randf() * total
+	for k in w:
+		var v := maxf(float(w[k]), 0.0)
+		if r < v:
+			return k
+		r -= v
+	return "rest"
 
 ## Roll from the back onto the side (or all the way onto the front, to
 ## crawl): the far knee bends and the far arm reaches across the chest, and
@@ -1574,17 +1644,18 @@ func set_ai(on: bool) -> void:
 ## so it reads as a hole with a torn rim and a ring of blood soak, instead of
 ## the old dark pellet sitting proud of the body. It follows the part it hit
 ## because it is parented to that rigid body.
-func _add_wound(body: RigidBody3D, world_pos: Vector3, dir: Vector3, dmg := 30.0) -> void:
-	if body == null or _wound_mat == null:
+func _add_wound(body: RigidBody3D, world_pos: Vector3, dir: Vector3, dmg := 30.0,
+		allow_exit := true, size_mul := 1.0) -> void:
+	if body == null or _wound_mats.is_empty():
 		return
 	var n := -dir.normalized()
 	if n.length() < 0.001:
 		n = Vector3.UP
 	# a bigger round tears a bigger hole; heavy hits carry a wider blood ring
-	var size := clampf(0.030 + dmg * 0.0007, 0.030, 0.085)
+	var size := clampf(0.030 + dmg * 0.0007, 0.030, 0.085) * size_mul
 	var mi := MeshInstance3D.new()
 	mi.mesh = _wound_mesh
-	mi.material_override = _wound_mat
+	mi.material_override = _wound_mats[randi() % _wound_mats.size()]
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	# lie in the surface: quad faces +Z, so +Z of the basis is the outward normal
@@ -1599,21 +1670,53 @@ func _add_wound(body: RigidBody3D, world_pos: Vector3, dir: Vector3, dmg := 30.0
 		var old_mi = _wounds.pop_front()
 		if is_instance_valid(old_mi):
 			old_mi.queue_free()
+	if allow_exit:
+		_add_exit_wound(body, world_pos, dir, dmg)
+
+## A round that passes through leaves a wider, raggeder hole on the far side.
+## The far surface is found by shooting a ray back at the body from outside it,
+## so the hole sits on the actual mesh instead of being guessed from a fixed
+## offset, and a thin limb or a glancing hit simply produces no exit wound.
+func _add_exit_wound(body: RigidBody3D, entry_pos: Vector3, dir: Vector3, dmg: float) -> void:
+	if dmg < 18.0 or not is_inside_tree():
+		return
+	var d := dir.normalized()
+	if d.length() < 0.001:
+		return
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return
+	var from := entry_pos + d * 0.8
+	var q := PhysicsRayQueryParameters3D.create(from, from - d * 1.6)
+	var hit := space.intersect_ray(q)
+	if hit.is_empty() or hit.get("collider") != body:
+		return
+	_add_wound(body, hit["position"], -d, dmg, false, 1.35)
 
 ## Painted once and shared by every body: a dark puncture, a ragged rim of
 ## raw meat, then a blood soak that fades to nothing at the edge.
-static func _make_wound_texture() -> ImageTexture:
+static func _make_wound_texture(variant := 0) -> ImageTexture:
 	var size := 64
 	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
 	var half := size * 0.5
+	# each variant tears differently: the count, phase and depth of the lobes
+	# that make the edge ragged, and how big the puncture sits in its rim
+	var v := variant % WOUND_VARIANTS
+	var lobe_a: int = [5, 7, 4, 9][v]
+	var lobe_b: int = [11, 8, 13, 6][v]
+	var phase: float = [1.7, 0.4, 2.9, 3.8][v]
+	var rag_amt: float = [0.055, 0.085, 0.045, 0.10][v]
+	var hole_k: float = [0.21, 0.16, 0.25, 0.13][v]
 	for y in size:
 		for x in size:
 			var p := Vector2(float(x) - half + 0.5, float(y) - half + 0.5) / half
 			var d := p.length()
 			var a := p.angle()
 			# torn edges are never clean circles
-			var rag := 1.0 + 0.09 * sin(a * 5.0) + 0.06 * sin(a * 11.0 + 1.7)
-			var hole := 0.21 * rag
+			# a torn edge is a couple of soft lobes plus fine chatter, never a
+			# clean star; the fine term keeps the rim from looking stamped
+			var rag: float = 1.0 + rag_amt * sin(a * lobe_a) + rag_amt * 0.55 * sin(a * lobe_b + phase) + 0.028 * sin(a * 23.0 + phase * 1.7)
+			var hole := hole_k * rag
 			var rim := 0.33 * rag
 			var soak := 0.68 * rag
 			var col := Color(0.0, 0.0, 0.0, 0.0)

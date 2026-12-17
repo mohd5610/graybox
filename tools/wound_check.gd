@@ -53,6 +53,18 @@ func _process(_d: float) -> void:
 			_shoot_at(target.parts["head"].global_position + Vector3(0.02, 0.03, 0.0), 30.0)
 		26:
 			_shoot_at(target.parts["thigh_r"].global_position + Vector3(0.0, 0.05, 0.0), 70.0)
-		80:
+		26:
+			pass
+		40:
+			# walk round behind the body so the exit wounds are on camera
+			var cam0: Camera3D = main.player.camera
+			var f: Vector3 = -cam0.global_transform.basis.z
+			var flat0 := Vector3(f.x, 0.0, f.z).normalized()
+			var body: Vector3 = target.parts["torso"].global_position
+			var back: Vector3 = body - flat0 * 1.25
+			main.player.global_position = Vector3(back.x, 0.0, back.z)
+			main.player.rotation.y = atan2(-flat0.x, -flat0.z)
+			cam0.rotation = Vector3(-0.14, 0.0, 0.0)
+		100:
 			print("WOUND_CHECK frames=%d wounds=%d torso_y=%.2f" % [frame, target._wounds.size(), target.parts["torso"].global_position.y])
 			get_tree().quit(0)
