@@ -132,6 +132,31 @@ static func brace_pose(fall: Vector3, buckle: String, amount := 1.0) -> Dictiona
 		p = Rig.blend(Rig.new_pose(), p, amount)
 	return p
 
+## Just after landing on the hands: elbows bend to soak up the fall, the
+## chest comes down between them, the face turns away from the floor.
+static func absorb_pose(fall: Vector3) -> Dictionary:
+	var f := Vector3(fall.x, 0.0, fall.z)
+	if f.length() < 0.05:
+		f = Vector3(0, 0, 1)
+	f = f.normalized()
+	var fwd := maxf(0.0, -f.z)
+	var back := maxf(0.0, f.z)
+	var left := maxf(0.0, f.x)
+	var right := maxf(0.0, -f.x)
+	var d := {}
+	for s in ["l", "r"]:
+		var sg := 1.0 if s == "l" else -1.0
+		var toward := left if sg > 0.0 else right
+		d["upperarm_" + s] = Vector3(55.0 * fwd - 20.0 * back + 20.0 * toward, 0.0, sg * (30.0 * fwd + 35.0 * back + 50.0 * toward))
+		d["forearm_" + s] = Vector3(85.0 * fwd + 40.0 * back + 60.0 * toward, 0.0, 0.0)
+		d["hand_" + s] = Vector3(-35.0 * fwd, 0.0, 0.0)
+		d["thigh_" + s] = Vector3(25.0 + 30.0 * back, 0.0, 0.0)
+		d["shin_" + s] = Vector3(-(45.0 + 30.0 * back), 0.0, 0.0)
+	# face down: the head lifts and turns aside; on the back: chin tucked
+	d["head"] = Vector3(30.0 * fwd - 35.0 * back, 35.0 * fwd * (1.0 if left >= right else -1.0), 20.0 * left - 20.0 * right)
+	d["torso"] = Vector3(-6.0 * fwd - 18.0 * back, 0.0, 6.0 * left - 6.0 * right)
+	return Rig.from_deg(d)
+
 static func crumple_pose() -> Dictionary:
 	return Rig.from_deg({
 		"torso": Vector3(-22.0, 0.0, 0.0), "head": Vector3(-28.0, 0.0, 0.0),

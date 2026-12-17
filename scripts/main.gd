@@ -168,6 +168,13 @@ func _process(_delta: float) -> void:
 	hud.spread = player.spread
 	hud.flying = player.flying
 	hud.fly_speed = player.fly_speed
+	hud.weapon_idx = player.weapon
+	hud.gore_level = Gore.level
+	var cov := 0
+	for p in people:
+		if is_instance_valid(p) and not p.dead and p.ai != null and p.ai.mode in ["cover", "hide", "peek"]:
+			cov += 1
+	hud.in_cover = cov
 
 # ---------------------------------------------------------------- people
 
@@ -183,12 +190,28 @@ func _spawn_person_at(pos: Vector3) -> Node3D:
 	var d: Vector3 = player.global_position - pos
 	person.rotation.y = atan2(-d.x, -d.z)
 	person.died.connect(_on_person_died)
+	person.gore_event.connect(_on_gore_event)
 	people.append(person)
 	spawned_total += 1
 	return person
 
-func _on_person_died(_person) -> void:
+func _on_person_died(person) -> void:
 	downed += 1
+	if hud:
+		hud.flash_kill()
+		# a kill at arm's length paints the lens
+		if player != null and is_instance_valid(person):
+			var d: float = player.global_position.distance_to(person.global_position)
+			if d < 2.6:
+				var n := int(lerpf(5.0, 1.0, d / 2.6))
+				for i in n:
+					Gore.screen_blood.emit(lerpf(1.0, 0.4, d / 2.6), Vector2(-1, -1))
+
+func _on_gore_event(text: String, sub: String) -> void:
+	if hud == null:
+		return
+	var col: Color = hud.RED if text in ["HEADSHOT", "BLOWN APART", "TORSO DESTROYED"] else hud.COL
+	hud.feed(text, sub, col)
 
 func spawn_in_front() -> Node3D:
 	if player == null:
@@ -221,6 +244,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				spawn_in_front()
 			KEY_X:
 				clear_people()
+			KEY_C:
+				Gore.clear_all()
+				if hud:
+					hud.feed("BLOOD CLEANED", "", hud.DIM)
+			KEY_B:
+				Gore.level = (Gore.level + 1) % 3
+				if hud:
+					hud.feed("GORE " + hud.GORE_NAMES[Gore.level], "", hud.ACC)
 			KEY_T:
 				ai_on = not ai_on
 				for p in people:

@@ -75,6 +75,12 @@ var _flail := 0.0                # 0..1 balance-reflex arm amount (smoothed)
 var _flail_dir := Vector3.ZERO   # body-space direction the body is going (x left, z back)
 var _flail_phase := randf() * 10.0
 var _clock := 0.0                    # sim time (keeps runs reproducible)
+# --- behaviour posture (set by the AI)
+var crouch := 0.0                # 0 stand .. 1 deep crouch (hips down, chest over the knees)
+var cower := 0.0                 # 0..1 arms up around the head, head ducked
+var duck := 0.0                  # 0..1 quick flinch (decays by itself)
+var _crouch_s := 0.0             # smoothed
+var _cower_s := 0.0
 
 func _init(rig_, scale_ := 1.0) -> void:
 	rig = rig_
@@ -243,6 +249,11 @@ func capture_point() -> Vector3:
 func update(dt: float) -> void:
 	_clock += dt
 	last_push_t += dt
+	# crouching takes a moment; standing up out of it a little longer
+	var cw := clampf(crouch + duck * 0.7, 0.0, 1.0)
+	_crouch_s = move_toward(_crouch_s, cw, dt * (3.2 if cw > _crouch_s else 2.0))
+	_cower_s = move_toward(_cower_s, clampf(cower + duck, 0.0, 1.0), dt * (5.0 if cower + duck > _cower_s else 2.2))
+	duck = maxf(0.0, duck - dt * 2.2)
 	_flail_tick(dt)
 	var spd := Vector2(v_des.x, v_des.z).length()
 	var want_gait := spd > 0.12
@@ -665,11 +676,14 @@ func _update_drop(dt: float) -> void:
 	want -= clampf(spd * 0.012, 0.0, 0.035) * (1.0 - float(gait) * 0.7) + run * 0.04 * clampf(spd / 2.5, 0.0, 1.0)
 	want -= (1.0 - strength) * 0.07
 	want = maxf(want, -0.32 * scale)
+	# crouching: the hips go down on purpose (knees bend, the IK follows)
+	var cr := _crouch_s * _crouch_s * (3.0 - 2.0 * _crouch_s)
+	want = minf(want, -cr * 0.42 * scale * (0.6 if gait else 1.0))
 	# critically damped follow (fast down, slower up)
 	var w := 22.0 if want < _drop else (16.0 if gait else 9.0)
 	_drop_v += (w * w * (want - _drop) - 2.0 * w * _drop_v) * dt
 	_drop += _drop_v * dt
-	_drop = clampf(_drop, -0.4 * scale, 0.02)
+	_drop = clampf(_drop, -0.48 * scale, 0.02)
 
 # ---------------------------------------------------------------- output
 
@@ -743,6 +757,27 @@ func body_layer() -> Dictionary:
 		"forearm_l": Vector3(elbow + maxf(0.0, -sw) * arm * 0.6, 0.0, 0.0),
 		"forearm_r": Vector3(elbow + maxf(0.0, sw) * arm * 0.6, 0.0, 0.0),
 	}
+	# crouch: chest over the knees, head up to keep looking ahead; the
+	# arms come in front of the body
+	var cr := _crouch_s * _crouch_s * (3.0 - 2.0 * _crouch_s)
+	if cr > 0.001:
+		d["root"] += Vector3(-16.0, 0.0, 0.0) * cr
+		d["torso"] += Vector3(-18.0, 0.0, 0.0) * cr
+		d["head"] += Vector3(22.0, 0.0, 0.0) * cr
+		for a in ["l", "r"]:
+			var sg := 1.0 if a == "l" else -1.0
+			d["upperarm_" + a] += Vector3(28.0, 0.0, sg * 6.0) * cr
+			d["forearm_" + a] += Vector3(40.0, 0.0, 0.0) * cr
+	# cower: forearms up around the head, chin down, shoulders hunched
+	var cv := _cower_s * _cower_s * (3.0 - 2.0 * _cower_s)
+	if cv > 0.001:
+		var tr := sin(_clock * 23.0 + _flail_phase) * 1.6 * cv    # trembling
+		d["torso"] += Vector3(-12.0, 0.0, 0.0) * cv
+		d["head"] += Vector3(-30.0 + tr, 0.0, 0.0) * cv
+		for a in ["l", "r"]:
+			var sg := 1.0 if a == "l" else -1.0
+			d["upperarm_" + a] = d["upperarm_" + a].lerp(Vector3(95.0 + tr, 0.0, -sg * 18.0), cv)
+			d["forearm_" + a] = d["forearm_" + a].lerp(Vector3(128.0, 0.0, 0.0), cv)
 	# losing balance: the arms react to which way the body is going --
 	# falling back they reach forward, falling forward they come up to
 	# brace, sideways the arm on the falling side reaches out and down

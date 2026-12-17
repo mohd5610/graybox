@@ -6,6 +6,7 @@ extends Node
 ## Clips: stumble, floor, bleed, getup_hit, weapons, ai, variety
 
 const PersonScript := preload("res://scripts/person.gd")
+const AIBrainRef := preload("res://scripts/dummy_ai.gd")
 
 var main: Node
 var player: Node
@@ -44,6 +45,7 @@ func _spawn(pos: Vector3, seed_: int, h := -1.0, b := -1.0, pers := "normal", fa
 		var d: Vector3 = player.global_position - pos
 		p.rotation.y = atan2(-d.x, -d.z)
 	p.died.connect(main._on_person_died)
+	p.gore_event.connect(main._on_gore_event)
 	main.people.append(p)
 	main.spawned_total += 1
 	return p
@@ -151,6 +153,43 @@ func _setup() -> void:
 				p.rotation.y = float(k) * 1.3
 				p.set_ai(true)
 				crowd.append(p)
+		"gore":
+			# three people in front of the back wall: blood sprays onto it
+			_place_player(Vector3(0.0, 0.05, -14.6), Vector3(0, 1.2, -19.5))
+			a = _spawn(Vector3(0.0, 0, -19.6), 91, 1.0, 1.0, "normal")
+			crowd = [_spawn(Vector3(-2.2, 0, -20.2), 92, 1.0, 1.0, "normal"), _spawn(Vector3(2.3, 0, -19.9), 93, 1.02, 1.05, "normal")]
+			for p in [a] + crowd:
+				p.traits.flee = 0.0
+		"cover":
+			_place_player(Vector3(0.0, 5.5, 11.0), Vector3(0, 0.0, -2.0), true)
+			var spots := [Vector2(-3.0, 1.0), Vector2(-1.0, -1.5), Vector2(1.2, 0.8), Vector2(3.2, -0.5), Vector2(-2.0, -4.0), Vector2(2.0, -4.5), Vector2(0.0, 3.0), Vector2(4.5, 3.5)]
+			var styles := ["smart", "smart", "smart", "smart", "smart", "freeze", "wrong_side", "circles"]
+			var pers := ["normal", "panicky", "tough", "normal", "normal", "normal", "normal", "panicky"]
+			for k in spots.size():
+				var p := _spawn(Vector3(spots[k].x, 0, spots[k].y), 300 + k, -1.0, -1.0, pers[k], false)
+				p.rotation.y = float(k) * 1.1
+				p.set_ai(true)
+				crowd.append(p)
+			call_deferred("_cover_styles", styles)
+			main.ai_on = true
+		"falls":
+			# one on the big box (1.8 m), one on a pillar (3 m), a runner
+			_place_player(Vector3(1.6, 1.4, 5.2), Vector3(6.4, 2.0, 1.5), true)
+			a = _spawn(Vector3(6.55, 1.82, 1.4), 401, 1.0, 1.0, "normal")
+			crowd = [_spawn(Vector3(12.0, 3.02, -6.0), 402, 1.0, 1.0, "normal"), _spawn(Vector3(-2.0, 0, 4.0), 403, 1.0, 1.0, "panicky", false)]
+			a.traits.flee = 0.0
+			crowd[0].traits.flee = 0.0
+		"close":
+			# point blank: screen blood, kill feed, a severed arm
+			_place_player(Vector3(0.0, 0.05, 2.2), Vector3(0, 1.3, 0))
+			a = _spawn(Vector3(0.0, 0, 0.0), 501, 1.0, 1.0, "normal")
+			crowd = [_spawn(Vector3(-1.5, 0, -0.6), 502, 1.0, 1.0, "normal"), _spawn(Vector3(1.6, 0, -0.4), 503, 1.0, 1.0, "normal")]
+			for p in [a] + crowd:
+				p.traits.flee = 0.0
+		"pose":
+			_place_player(Vector3(1.6, 0.05, 2.6), Vector3(0, 0.8, 0))
+			a = _spawn(Vector3(0, 0, 0), 11, 1.0, 1.0)
+			crowd = [_spawn(Vector3(-1.2, 0, -0.3), 12, 1.0, 1.0)]
 		"variety":
 			_place_player(Vector3(0, 0.05, 6.5), Vector3(0, 1.0, 0))
 			var hs := [0.92, 1.06, 0.97, 1.08, 0.94, 1.01, 1.04]
@@ -171,6 +210,16 @@ func _physics_process(dt: float) -> void:
 		"weapons": _weapons()
 		"ai": _ai()
 		"variety": _variety()
+		"gore": _gore()
+		"cover": _cover()
+		"falls": _falls()
+		"close": _close()
+		"pose":
+			_aim = Vector3(-0.5, 0.7, 0)
+			a.loco.crouch = 1.0 if t > 1.0 else 0.0
+			a.loco.cower = 1.0 if t > 2.5 else 0.0
+			crowd[0].loco.cower = 1.0 if t > 1.0 else 0.0
+			if t > 5.0: get_tree().quit(0)
 	# smooth camera follow
 	var ang := _angles_to(_aim)
 	var k := clampf(dt * _aim_rate, 0.0, 1.0)
@@ -320,4 +369,149 @@ func _variety() -> void:
 		for p in crowd:
 			p.loco.v_des = Vector3.ZERO
 	if t > 10.0:
+		get_tree().quit(0)
+
+## Gore: two chest shots (exit spray paints the wall), a headshot, a shotgun
+## blast at close range, an arm shot off; then the pools grow.
+func _gore() -> void:
+	var b: Node3D = crowd[0]
+	var c: Node3D = crowd[1]
+	if t < 5.5:
+		_follow(a, 0.5)
+	elif t < 9.5:
+		_follow(b, 0.5)
+	elif t < 15.0:
+		_follow(c, 0.4)
+	else:
+		_aim = Vector3(0.0, 0.0, -19.8)
+	if _at(0.5, "w0"): player.select_weapon(0)
+	if _at(1.2, "a1"): _shoot(a, "torso")
+	if _at(2.4, "a2"): _shoot(a, "torso")
+	if _at(3.8, "a3"): _shoot(a, "head")
+	if _at(6.2, "b0"):
+		player.select_weapon(1)
+		player.global_position = Vector3(-1.6, 0.05, -17.6)
+	if _at(7.6, "b1"): _shoot(b, "torso")
+	if _at(10.0, "c0"):
+		player.select_weapon(0)
+		player.global_position = Vector3(1.0, 0.05, -15.5)
+	if _at(10.8, "c1"): _shoot(c, "upperarm_l")
+	if _at(11.3, "c2"): _shoot(c, "upperarm_l")
+	if _at(11.8, "c3"): _shoot(c, "upperarm_l")
+	if _at(12.6, "c4"): _shoot(c, "thigh_r")
+	if _at(15.0, "up"):
+		player.set_flying(true)
+		player.global_position = Vector3(0.0, 3.6, -14.8)
+	if _at(20.0, "stat"):
+		print("GORE splats=", Gore.splat_count(), " drops=", Gore.drop_count(), " on_people=", Gore.drops_hit_people)
+		for p in [a, b, c]:
+			if is_instance_valid(p):
+				print("  coverage=%.2f lost=%.3f blood=%.2f" % [p.gfx.coverage(), p.gfx.lost, p.blood])
+	if t > 26.0:
+		get_tree().quit(0)
+
+func _cover_styles(styles: Array) -> void:
+	for k in crowd.size():
+		if crowd[k].ai == null:
+			crowd[k]._enable_ai()
+		crowd[k].ai.set_style(styles[k])
+
+## A crowd under fire: most run for real cover and crouch behind it, a few
+## do something dumb. Then the shooter walks round the side: the ones that
+## are seen move to new cover.
+func _cover() -> void:
+	if _at(1.0, "w"): player.select_weapon(0)
+	if t < 9.0:
+		_aim = Vector3(0, 0.0, -2.0)
+	if _at(3.0, "shot1"):
+		# a warning shot over their heads
+		_aim = Vector3(0.0, 2.6, -3.0)
+		_snap_aim()
+		player.fire_cd = 0.0
+		player._try_fire()
+	if _at(4.0, "hit1"): _shoot(crowd[3], "upperarm_r")
+	if _at(9.0, "move"):
+		_done["mv0"] = player.global_position
+	if t > 9.0 and t < 15.0:
+		# fly round to the left side: a flank
+		var u := clampf((t - 9.0) / 5.0, 0.0, 1.0)
+		var a0 := PI * 0.5
+		var a1 := PI * 1.05
+		var ang := lerpf(a0, a1, u * u * (3.0 - 2.0 * u))
+		player.global_position = Vector3(cos(ang) * 11.0, 5.5 - 2.5 * u, sin(ang) * 11.0 - 1.0)
+		player.velocity = Vector3.ZERO
+		_aim = Vector3(0, 0.0, -1.0)
+	if _at(15.5, "shot2"):
+		_aim = Vector3(0.0, 2.2, -1.0)
+		_snap_aim()
+		player.fire_cd = 0.0
+		player._try_fire()
+	if t > 15.0:
+		_aim = Vector3(0, 0.0, -1.0)
+	if int(t * 2.0) != int((t - get_physics_process_delta_time()) * 2.0) and int(t * 2.0) % 4 == 0:
+		var line := "t=%.0f" % t
+		for p in crowd:
+			if is_instance_valid(p) and p.ai != null:
+				line += " %s:%s%s" % [p.ai.dumb_style if p.ai.dumb_style != "" else "S", p.ai.mode, "*" if p.ai.cover != null else ""]
+		print(line)
+	if t > 26.0:
+		get_tree().quit(0)
+
+## Falls off height: a shot on the box edge, a leg shot on the pillar (still
+## alive: braces and absorbs), a runner shot in the leg (momentum roll).
+func _falls() -> void:
+	var b: Node3D = crowd[0]
+	var c: Node3D = crowd[1]
+	if t < 1.7:
+		_follow(a, 0.5)
+	elif t < 6.0:
+		_follow(a, 0.2)
+	elif t < 12.0:
+		_follow(b, 0.5)
+	else:
+		_follow(c, 0.3)
+	if _at(0.5, "w"): player.select_weapon(0)
+	if _at(0.6, "w1"): player.select_weapon(1)
+	if _at(1.6, "a1"): _shoot(a, "torso")
+	if _at(1.7, "cut"):
+		_place_player(Vector3(11.5, 1.7, 6.0), Vector3(7.4, 0.9, 0.8), true)
+		_aim_rate = 2.0
+	if _at(2.4, "w2"): player.select_weapon(0)
+	if _at(6.0, "mv1"):
+		_aim_rate = 6.0
+		player.set_flying(false)
+		player.global_position = Vector3(9.0, 0.05, -1.0)
+	if _at(7.2, "b1"): _shoot(b, "thigh_r")
+	if _at(7.4, "b2"): _shoot(b, "shin_r")
+	if _at(12.0, "mv2"):
+		player.global_position = Vector3(-2.0, 0.05, 10.5)
+		c.set_ai(true)
+		if c.ai == null:
+			c._enable_ai()
+		c.ai.set_style("run_open")
+		AIBrainRef.report_shot(player.global_position + Vector3.UP * 1.6, c.global_position + Vector3(0.5, 1.0, 0))
+	if _at(14.6, "c1"): _shoot(c, "thigh_l")
+	if _at(14.8, "c2"): _shoot(c, "shin_l")
+	if t > 21.0:
+		get_tree().quit(0)
+
+func _close() -> void:
+	var b: Node3D = crowd[0]
+	var c: Node3D = crowd[1]
+	if t < 3.5:
+		_follow(a, 0.5)
+	elif t < 7.0:
+		_follow(c, 0.5)
+	else:
+		_follow(b, 0.4)
+	if _at(0.5, "w"): player.select_weapon(1)
+	if _at(1.5, "a1"): _shoot(a, "head")
+	if _at(4.0, "w2"): player.select_weapon(0)
+	if _at(4.6, "c1"): _shoot(c, "forearm_l")
+	if _at(4.9, "c2"): _shoot(c, "forearm_l")
+	if _at(5.2, "c3"): _shoot(c, "upperarm_l")
+	if _at(5.5, "c4"): _shoot(c, "upperarm_l")
+	if _at(7.4, "w3"): player.select_weapon(1)
+	if _at(8.4, "b1"): _shoot(b, "torso")
+	if t > 13.0:
 		get_tree().quit(0)

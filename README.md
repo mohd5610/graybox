@@ -33,6 +33,8 @@ back up.
 | T | People wander around on their own (on / off) |
 | G | Spawn a person in front of you |
 | X | Clear all people |
+| C | Clean up all blood, splats and gibs |
+| B | Gore level: low / normal / extreme (default extreme) |
 | V | Toggle fly mode (noclip spectator camera) |
 | Space / Ctrl | Fly up / down (in fly mode) |
 | Shift | Fly boost (in fly mode) |
@@ -144,22 +146,45 @@ godot --headless --path . --export-release "Web" build/web/index.html
 
 The web build is static files (no threads / no special COOP-COEP headers needed). Serve `build/web/` with any static server.
 
+## Gore
+
+Every bullet throws real blood drops that fly, fall and land: back-spatter at
+the entry, a cone out of the exit, a fine mist on big hits and headshots.
+Drops leave splats on walls (round, directional or a run that drips down),
+on the floor and on other people. A cut artery pumps with the heartbeat.
+Bodies get painted with blood where they are hit, where it runs down and where
+they lie in it; a still body bleeds into a growing pool. People who step in
+blood leave footprints, crawling smears a trail, grenades and heavy hits throw
+meat and bone. Severed limbs show raw ends. Blood dries over about a minute.
+Blood that flies into the camera splats on the screen. Press C to clean up.
+
+## AI
+
+People hear shots (and near misses: they flinch), see bodies fall and hear
+explosions. Smart ones find a spot the shooter can't see, crouch behind it,
+peek out now and then (brave people more often), and move when you flank
+them. Panicky people cower with their hands over their heads. About a quarter
+are dumb: they freeze, run into the open, hide on the wrong side, run in
+circles or come over to look. When things calm down they go back to walking.
+
 ## Files
 
 - `scripts/main.gd` — arena, lights, HUD wiring, spawning, input for G/X/Esc.
 - `scripts/player.gd` — FPS controller, AKM viewmodel rifle, hitscan shooting.
 - `scripts/person.gd` — jointed mannequin, per-part HP, wounds, state machine, dismemberment, ragdoll.
 - `scripts/body_rig.gd`, `body_animator.gd`, `muscle_driver.gd`, `body_joints.gd`, `getup_motion.gd`, `locomotion.gd` — the human motion system (see `docs/human_motion.md`).
-- `scripts/dummy_ai.gd` — wandering / fleeing brain for a standing person.
-- `scripts/fx.gd` — autoload: blood particles, blood pools, bullet holes, synthesized audio.
-- `scripts/hud.gd` — crosshair, hit marker, ammo, counters, hints.
+- `scripts/dummy_ai.gd` — the brain: hears shots, finds cover, hides / peeks / relocates; some people are dumb (freeze, run into the open, hide on the wrong side, run in circles, come to look).
+- `scripts/gore.gd` — autoload `Gore`: simulated blood drops, wall / floor / body splats, runs, pools, smears, footprints, gibs, screen blood.
+- `scripts/person_gore.gd` — per-person blood: skin painted with blood, arterial spurts, drips, pools under the body, bloody footprints and hands.
+- `scripts/fx.gd` — autoload: bullet holes, synthesized audio, slow-mo, camera slam.
+- `scripts/hud.gd` — crosshair, hit / kill markers, weapon card, weapon slots, people panel, kill feed, screen blood, key hints.
 - `tools/` — dev-only test scripts (excluded from exports).
 
 ## Ideas / next steps
 
 - More weapons (pistol, melee).
-- Ballistics: bullets through limbs into the body behind; exit wounds.
-- Organs, bone exposure on severe hits, gore chunks.
+- Ballistics: bullets through limbs into the body behind.
+- Organs.
 - Groups: people who help a wounded person or drag them away.
 - Interactive props (crates that topple, glass, barrels).
 - Save/spawn presets, "experiment" tools (gravity gun, slow-mo).
