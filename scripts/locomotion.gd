@@ -66,6 +66,15 @@ var _ank_w := 0.19               # comfortable distance between the ankles
 var _push_dir := Vector3.ZERO
 var last_push_t := 99.0
 var debug := false
+
+## Optional hooks, set by the person. Both are plain Callables so a bench or
+## any other host can run the locomotion without them.
+var grip_at: Callable             # (world pos) -> 0..1 grip of the ground
+var on_step: Callable             # (world pos, foot, speed) when a foot lands
+var on_slip: Callable             # (world pos, severity, foot) when a foot slides
+var slip_t := 0.0                 # >0 while a slip is still being reacted to
+var slips := 0                    # count for tests
+var _slip_cd := 0.0
 # per-person style (vary())
 var cadence := 1.0               # step-time multiplier
 var arm_amp := 1.0               # arm swing amount
@@ -255,6 +264,8 @@ func update(dt: float) -> void:
 	_cower_s = move_toward(_cower_s, clampf(cower + duck, 0.0, 1.0), dt * (5.0 if cower + duck > _cower_s else 2.2))
 	duck = maxf(0.0, duck - dt * 2.2)
 	_flail_tick(dt)
+	slip_t = maxf(0.0, slip_t - dt)
+	_slip_cd = maxf(0.0, _slip_cd - dt)
 	var spd := Vector2(v_des.x, v_des.z).length()
 	var want_gait := spd > 0.12
 	# heading
@@ -329,6 +340,8 @@ func update(dt: float) -> void:
 ## Balance-reflex arms: up fast when balance is lost, down slowly after.
 func _flail_tick(dt: float) -> void:
 	var fl := clampf(deficit / (0.22 * scale), 0.0, 1.0)
+	if slip_t > 0.0:
+		fl = maxf(fl, clampf(slip_t / 0.45, 0.0, 1.0) * 0.55)
 	if stumble_steps > 0 and not gait:
 		fl = maxf(fl, clampf(com_v.length() / 1.6, 0.0, 1.0) * 0.8)
 	var rate := 9.0 if fl > _flail else 2.2
@@ -650,6 +663,45 @@ func _update_swing(dt: float) -> void:
 			f.swing = false
 			f.p = f.tgt
 			f.land_t = 0.0
+			_land(s)
+
+## A foot just landed: report it, and let a wet floor take it away.
+func _land(s: String) -> void:
+	var f: Dictionary = feet[s]
+	var spd := com_v.length()
+	if on_step.is_valid():
+		on_step.call(f.p, s, spd)
+	if not grip_at.is_valid() or _slip_cd > 0.0:
+		return
+	var grip := clampf(float(grip_at.call(f.p)), 0.0, 1.0)
+	if grip >= 0.88:
+		return
+	# how badly it goes depends on how slick it is and how fast the body is
+	var sev := (1.0 - grip) * clampf(spd / 1.9, 0.12, 1.25)
+	if sev < 0.10:
+		return
+	# not every step on a wet patch slips; the foot has to land badly too
+	var roll := absf(fmod(sin(_clock * 91.7 + float(steps_taken) * 2.3) * 43758.5453, 1.0))
+	if roll > clampf(sev * 1.25, 0.0, 0.95):
+		return
+	# the foot shoots out from under the body, in the direction it was going
+	var dir := com_v.normalized() if spd > 0.1 else fwd()
+	var d := (0.10 + 0.17 * clampf(sev, 0.0, 1.0)) * scale
+	var p_from: Vector3 = f.p
+	var p_to := p_from + Vector3(dir.x, 0.0, dir.z) * d
+	p_to.y = p_from.y
+	f.p = p_to
+	f.tgt = p_to
+	# the body keeps its momentum but loses the support it expected, and the
+	# slip twists it a little (people never go straight down on a slip)
+	slip_t = maxf(slip_t, 0.30 + 0.25 * clampf(sev, 0.0, 1.0))
+	_slip_cd = 0.35
+	slips += 1
+	var side := fwd().cross(Vector3.UP)
+	yaw_v += (1.0 if roll > 0.5 else -1.0) * 0.45 * sev
+	com_v += side * (0.12 if roll > 0.5 else -0.12) * sev
+	if on_slip.is_valid():
+		on_slip.call(p_to, sev, s)
 
 func _update_drop(dt: float) -> void:
 	# hips low enough that every planted foot is reachable

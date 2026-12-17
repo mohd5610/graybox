@@ -151,6 +151,15 @@ func on_hit(dir: Vector3, dmg: float) -> void:
 	elif mode in ["idle", "walk", "curious"]:
 		_react()
 
+## A foot went out from under this person on blood.
+func on_slip(severity: float) -> void:
+	fear += severity * 5.0
+	_flinch_cd = 0.0
+	p.loco.duck = maxf(float(p.loco.duck), 0.25 * severity)
+	# a bad slip in the open makes a sensible person want cover
+	if severity > 0.5 and smart > 0.45 and mode in ["idle", "walk", "curious", "circles"] and p.rng.randf() < 0.5:
+		_set_mode("cover", 0.0)
+
 # ================================================================ tick
 
 func tick(dt: float) -> void:
@@ -422,6 +431,8 @@ func _perceive() -> void:
 				threat = a
 				threat_known = true
 			"noise":
+				if dist < 0.5:
+					continue    # a noise at my own feet is my own voice
 				raise = clampf(float(e.loud) * 2.5 / maxf(dist, 1.0), 0.2, 1.0)
 				if not threat_known:
 					threat = _shooter_eye() if _shooter_eye() != null else a
