@@ -35,9 +35,16 @@ var pose: Dictionary            # last full pose (person space)
 var xf: Dictionary = {}         # last part transforms (person space)
 
 # hit tracks
+const PLAN_FADE := 0.10         # s: a still-playing plan fades out under a new one
 var _plan: Dictionary = {}
 var _plan_t := 0.0
 var _plan_w := 1.0
+# the outgoing plan, kept alive for PLAN_FADE so the pose never jumps to rest
+var _plan_prev: Dictionary = {}
+var _plan_prev_t := 0.0
+var _plan_prev_w := 1.0
+var _fade_t := 0.0
+var _fade_len := PLAN_FADE
 # impact springs: part -> [theta Vector3 (parent-local rotvec), omega Vector3]
 var _spring: Dictionary = {}
 var _root_x := Vector3.ZERO
@@ -80,7 +87,7 @@ func _init(part_defs: Dictionary) -> void:
 # ---------------------------------------------------------------- events
 
 func busy() -> bool:
-	if not _plan.is_empty():
+	if not _plan.is_empty() or not _plan_prev.is_empty():
 		return true
 	if _root_v.length() > 0.02 or _root_x.length() > 0.004:
 		return true
@@ -138,6 +145,19 @@ func hit(part: String, hit_pos: Vector3, dir: Vector3, dmg: float, plan: Diction
 			push = 0.02
 		_root_v += dh.normalized() * minf(push * s, ROOT_MAX) * ROOT_W / SPRING_PEAK_GAIN
 	if not plan.is_empty():
+		# A reaction that is still playing when the next round lands keeps its
+		# current pose and fades out under the new one (see _track_layer). It
+		# used to be replaced outright, so the limb snapped back toward rest on
+		# every re-hit: auto fire lands a round every 0.105 s while a reaction
+		# runs 0.66-1.15 s, so that pop happened most of the time.
+		if not _plan.is_empty() and _plan_t < float(_plan.get("duration", 0.8)):
+			_plan_prev = _plan
+			_plan_prev_t = _plan_t
+			_plan_prev_w = _plan_w
+			_fade_t = 0.0
+			# never let the fade outlive the plan it is fading: a hit can land
+			# a hundredth of a second before the old reaction would have ended
+			_fade_len = minf(PLAN_FADE, maxf(0.02, float(_plan.get("duration", 0.8)) - _plan_t))
 		_plan = plan
 		_plan_t = 0.0
 		_plan_w = 0.75 if bool(plan.get("procedural", false)) else 1.0
@@ -188,6 +208,7 @@ func clear_injuries() -> void:
 
 func reset_motion() -> void:
 	_plan = {}
+	_plan_prev = {}
 	_spring.clear()
 	_root_x = Vector3.ZERO
 	_root_v = Vector3.ZERO
@@ -264,21 +285,24 @@ func _attention_layer(p: Dictionary, dt: float) -> void:
 		"root": Vector3(0.0, yd * 0.08, 0.0),
 	}), _attn)
 
-func _track_layer(p: Dictionary, dt: float) -> void:
-	if _plan.is_empty():
+## Smoothstep, no overshoot: the blend velocity is zero at both ends, so the
+## cross-fade itself cannot kick the joint it is blending.
+static func _ease(u: float) -> float:
+	return u * u * (3.0 - 2.0 * u)
+
+## Applies one reaction plan to `p` at plan time `t` with weight `w`.
+func _apply_plan_layer(p: Dictionary, plan: Dictionary, t: float, w: float) -> void:
+	if plan.is_empty() or w <= 0.0001:
 		return
-	_plan_t += dt
-	var dur: float = float(_plan.get("duration", 0.8))
-	if _plan_t >= dur:
-		_plan = {}
+	var tracks: Dictionary = plan.get("tracks", {})
+	if tracks.is_empty():
 		return
-	var tracks: Dictionary = _plan.get("tracks", {})
 	var add := Rig.new_pose()
 	var dip := 0.0
 	for n in tracks:
 		if missing.has(n):
 			continue
-		var deg: Vector3 = Reactions.sample_tracks(tracks, _plan_t, n)
+		var deg: Vector3 = Reactions.sample_tracks(tracks, t, n)
 		match n.get_slice("_", 0):
 			"pelvis":
 				add.root = Rig.qdeg(deg * 0.7)
@@ -291,7 +315,31 @@ func _track_layer(p: Dictionary, dt: float) -> void:
 			_:
 				add.q[n] = Rig.qdeg(deg)
 	add.root_pos = Vector3(0.0, -minf(dip, 0.06), 0.0)
-	Rig.add_layer(p, add, _plan_w)
+	Rig.add_layer(p, add, w)
+
+## Reaction tracks, with a cross-fade between consecutive reactions.
+## A reaction interrupted by the next hit keeps its pose and fades out while the
+## new one fades in, so a burst of fire reads as the body absorbing hit after hit
+## instead of the limb snapping back to rest between rounds.
+func _track_layer(p: Dictionary, dt: float) -> void:
+	var fade_in := 1.0
+	if not _plan_prev.is_empty():
+		_fade_t += dt
+		_plan_prev_t += dt
+		var u := clampf(_fade_t / _fade_len, 0.0, 1.0)
+		fade_in = _ease(u)
+		if u >= 1.0:
+			_plan_prev = {}
+		else:
+			_apply_plan_layer(p, _plan_prev, _plan_prev_t, _plan_prev_w * (1.0 - fade_in))
+	if _plan.is_empty():
+		return
+	_plan_t += dt
+	var dur: float = float(_plan.get("duration", 0.8))
+	if _plan_t >= dur:
+		_plan = {}
+		return
+	_apply_plan_layer(p, _plan, _plan_t, _plan_w * fade_in)
 
 func _injury_layer(p: Dictionary, dt: float) -> void:
 	for kind in injuries.keys():
