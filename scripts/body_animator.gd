@@ -38,6 +38,15 @@ var xf: Dictionary = {}         # last part transforms (person space)
 var _plan: Dictionary = {}
 var _plan_t := 0.0
 var _plan_w := 1.0
+# A new hit used to replace the running reaction outright, so the body jumped
+# to a different pose in a single frame. Keep the last pose the running plan
+# contributed and fade it out over PLAN_FADE while the new plan fades in.
+const PLAN_FADE := 0.16
+var _last_add: Dictionary = {}
+var _last_w := 0.0
+var _fade_add: Dictionary = {}
+var _fade_w := 0.0
+var _fade_t := 0.0
 # impact springs: part -> [theta Vector3 (parent-local rotvec), omega Vector3]
 var _spring: Dictionary = {}
 var _root_x := Vector3.ZERO
@@ -138,6 +147,10 @@ func hit(part: String, hit_pos: Vector3, dir: Vector3, dmg: float, plan: Diction
 			push = 0.02
 		_root_v += dh.normalized() * minf(push * s, ROOT_MAX) * ROOT_W / SPRING_PEAK_GAIN
 	if not plan.is_empty():
+		if not _plan.is_empty() and not _last_add.is_empty():
+			_fade_add = _last_add
+			_fade_w = _last_w
+			_fade_t = PLAN_FADE
 		_plan = plan
 		_plan_t = 0.0
 		_plan_w = 0.75 if bool(plan.get("procedural", false)) else 1.0
@@ -188,6 +201,9 @@ func clear_injuries() -> void:
 
 func reset_motion() -> void:
 	_plan = {}
+	_last_add = {}
+	_fade_add = {}
+	_fade_t = 0.0
 	_spring.clear()
 	_root_x = Vector3.ZERO
 	_root_v = Vector3.ZERO
@@ -265,12 +281,20 @@ func _attention_layer(p: Dictionary, dt: float) -> void:
 	}), _attn)
 
 func _track_layer(p: Dictionary, dt: float) -> void:
+	# The previous reaction's last pose decays away here instead of vanishing
+	# on the frame a new hit arrives, so a second bullet in quick succession
+	# bends the body rather than teleporting it.
+	if _fade_t > 0.0:
+		_fade_t = maxf(0.0, _fade_t - dt)
+		if not _fade_add.is_empty():
+			Rig.add_layer(p, _fade_add, _fade_w * (_fade_t / PLAN_FADE))
 	if _plan.is_empty():
 		return
 	_plan_t += dt
 	var dur: float = float(_plan.get("duration", 0.8))
 	if _plan_t >= dur:
 		_plan = {}
+		_last_add = {}
 		return
 	var tracks: Dictionary = _plan.get("tracks", {})
 	var add := Rig.new_pose()
@@ -291,6 +315,8 @@ func _track_layer(p: Dictionary, dt: float) -> void:
 			_:
 				add.q[n] = Rig.qdeg(deg)
 	add.root_pos = Vector3(0.0, -minf(dip, 0.06), 0.0)
+	_last_add = add
+	_last_w = _plan_w
 	Rig.add_layer(p, add, _plan_w)
 
 func _injury_layer(p: Dictionary, dt: float) -> void:

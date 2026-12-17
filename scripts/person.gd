@@ -64,6 +64,12 @@ const IMPACT_SPLAT_SPEED := 3.0    # m/s for torso/head/pelvis to splat blood
 const BULLET_IMPULSE := 5.6        # N*s, momentum of a 7.62x39 round (7.9 g at 715 m/s)
 
 static var _wound_mat: StandardMaterial3D
+static var _wound_mesh: QuadMesh
+static var _wound_tex: ImageTexture
+# every body carries a bounded number of holes; the oldest is recycled so a
+# long fight cannot keep growing the scene
+const MAX_WOUNDS := 40
+var _wounds: Array = []
 static var _model: Dictionary = {}
 static var _part_meshes: Dictionary = {}
 static var _body_mat: PhysicsMaterial
@@ -228,10 +234,15 @@ func _ready() -> void:
 	_skin_mat.roughness = 0.62
 	_skin_mat.metallic_specular = 0.35
 	if _wound_mat == null:
+		_wound_tex = _make_wound_texture()
+		_wound_mesh = QuadMesh.new()
+		_wound_mesh.size = Vector2.ONE
 		_wound_mat = StandardMaterial3D.new()
-		_wound_mat.albedo_color = Color(0.11, 0.008, 0.01)
-		_wound_mat.roughness = 0.3
-		_wound_mat.metallic_specular = 0.6
+		_wound_mat.albedo_texture = _wound_tex
+		_wound_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_wound_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_wound_mat.roughness = 0.42
+		_wound_mat.metallic_specular = 0.55
 
 	for pname in part_defs:
 		parts[pname] = _make_part(pname, part_defs[pname])
@@ -695,7 +706,7 @@ func _hurt(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 	if gfx != null:
 		gfx.on_hit(pname, world_pos, dir, dmg, _thickness(pname, dir))
 	FX.play("squelch", randf_range(-8.0, -4.0), randf_range(0.85, 1.2))
-	_add_wound(body, world_pos, dir)
+	_add_wound(body, world_pos, dir, dmg)
 	if not part_detached[pname]:
 		_add_bleed(pname, world_pos, dmg)
 	if ai != null and not dead:
@@ -1442,7 +1453,11 @@ func _roll_tick(delta: float) -> Dictionary:
 		var w_now: float = (parts["torso"] as RigidBody3D).angular_velocity.dot(axis)
 		var w_want := 2.6 if _roll_goal == "side" else 3.2
 		if _roll_goal == "front" and fy < 0.15:
-			w_want = 0.0
+			# Past the tipping point a real body keeps turning instead of
+			# going limp. Gravity alone sometimes left it stalled on its side
+			# until the roll timed out, so keep a mild turn going and commit
+			# harder once the roll is running out of time.
+			w_want = 2.4 if _roll_t < 0.5 else 0.9
 		var k := clampf((w_want - w_now) * 4.0, 0.0, 9.0) * m * float(height)
 		(parts["torso"] as RigidBody3D).apply_torque(axis * k * 0.6)
 		(parts["pelvis"] as RigidBody3D).apply_torque(axis * k * 0.4)
@@ -1494,7 +1509,7 @@ func blast(center: Vector3, radius: float, power := 1.0) -> void:
 		var dmg: float = total * float(share[i])
 		if gfx != null:
 			gfx.on_tear(n, pos, dir, dmg)
-		_add_wound(b, pos, dir)
+		_add_wound(b, pos, dir, dmg)
 		_add_bleed(n, pos, dmg)
 		part_hp[n] = float(part_hp[n]) - dmg
 		if not dead:
@@ -1555,18 +1570,65 @@ func set_ai(on: bool) -> void:
 
 # ---------------------------------------------------------------- destruction
 
-func _add_wound(body: RigidBody3D, world_pos: Vector3, dir: Vector3) -> void:
+## A bullet hole punched into the skin: a small disc laid flat on the surface
+## so it reads as a hole with a torn rim and a ring of blood soak, instead of
+## the old dark pellet sitting proud of the body. It follows the part it hit
+## because it is parented to that rigid body.
+func _add_wound(body: RigidBody3D, world_pos: Vector3, dir: Vector3, dmg := 30.0) -> void:
+	if body == null or _wound_mat == null:
+		return
+	var n := -dir.normalized()
+	if n.length() < 0.001:
+		n = Vector3.UP
+	# a bigger round tears a bigger hole; heavy hits carry a wider blood ring
+	var size := clampf(0.030 + dmg * 0.0007, 0.030, 0.085)
 	var mi := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.026
-	sm.height = 0.036
-	sm.radial_segments = 8
-	sm.rings = 4
-	mi.mesh = sm
+	mi.mesh = _wound_mesh
 	mi.material_override = _wound_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
-	mi.position = body.to_local(world_pos - dir * 0.012)
+	# lie in the surface: quad faces +Z, so +Z of the basis is the outward normal
+	var up := Vector3.UP if absf(n.dot(Vector3.UP)) < 0.95 else Vector3.FORWARD
+	var xa := up.cross(n).normalized()
+	var ya := n.cross(xa).normalized()
+	var b := Basis(n, randf_range(0.0, TAU)) * Basis(xa, ya, n)
+	# a hair proud of the skin so it never z-fights with the body mesh
+	mi.global_transform = Transform3D(b.scaled(Vector3(size, size, 1.0)), world_pos + n * 0.004)
+	_wounds.append(mi)
+	if _wounds.size() > MAX_WOUNDS:
+		var old_mi = _wounds.pop_front()
+		if is_instance_valid(old_mi):
+			old_mi.queue_free()
+
+## Painted once and shared by every body: a dark puncture, a ragged rim of
+## raw meat, then a blood soak that fades to nothing at the edge.
+static func _make_wound_texture() -> ImageTexture:
+	var size := 64
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	var half := size * 0.5
+	for y in size:
+		for x in size:
+			var p := Vector2(float(x) - half + 0.5, float(y) - half + 0.5) / half
+			var d := p.length()
+			var a := p.angle()
+			# torn edges are never clean circles
+			var rag := 1.0 + 0.09 * sin(a * 5.0) + 0.06 * sin(a * 11.0 + 1.7)
+			var hole := 0.21 * rag
+			var rim := 0.33 * rag
+			var soak := 0.68 * rag
+			var col := Color(0.0, 0.0, 0.0, 0.0)
+			if d < hole:
+				var k: float = d / maxf(hole, 0.001)
+				col = Color(0.012, 0.003, 0.003, 1.0).lerp(Color(0.09, 0.010, 0.010, 1.0), k)
+			elif d < rim:
+				var k: float = (d - hole) / maxf(rim - hole, 0.001)
+				col = Color(0.40, 0.062, 0.055, 1.0).lerp(Color(0.17, 0.012, 0.012, 1.0), k)
+			elif d < soak:
+				var k: float = (d - rim) / maxf(soak - rim, 0.001)
+				col = Color(0.25, 0.013, 0.013, 0.9 * (1.0 - k * k))
+			img.set_pixel(x, y, col)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
 
 func _on_part_destroyed(pname: String, world_pos: Vector3, dir: Vector3, dmg: float = 30.0) -> void:
 	part_destroyed[pname] = true
