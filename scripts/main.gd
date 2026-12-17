@@ -24,7 +24,7 @@ func _ready() -> void:
 	_spawn_player()
 	_build_hud()
 	var args := OS.get_cmdline_user_args()
-	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel"):
+	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel") or args.has("--woundcheck"):
 		ai_on = false
 
 	for p in [Vector2(-5.5, 0.5), Vector2(-2.8, -1.5), Vector2(0.0, -0.5), Vector2(2.8, -1.5), Vector2(4.2, 2.8)]:
@@ -39,6 +39,9 @@ func _ready() -> void:
 	elif OS.get_cmdline_user_args().has("--showcase"):
 		var show: Node = load("res://tools/showcase.gd").new()
 		add_child(show)
+	elif OS.get_cmdline_user_args().has("--woundcheck"):
+		var wc: Node = load("res://tools/wound_check.gd").new()
+		add_child(wc)
 	elif OS.get_cmdline_user_args().has("--reel"):
 		var reel: Node = load("res://tools/reel.gd").new()
 		hud.recording = true

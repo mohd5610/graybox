@@ -9,6 +9,8 @@ extends Node
 ## family formulas and are NOT hand-reviewed animations.
 class_name DummyReactions
 
+const Joints := preload("res://scripts/body_joints.gd")
+
 signal reaction_requested(plan: Dictionary)
 
 const PARTS := ["head", "torso", "pelvis", "upperarm_l", "upperarm_r", "forearm_l", "forearm_r", "hand_l", "hand_r", "thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r"]
@@ -290,12 +292,63 @@ static func _lead_recovery(raw: Dictionary, dur: float) -> Dictionary:
 		out[k] = nk
 	return out
 
+## Keep every authored key inside the joint's anatomical range. A plan that
+## asks for a rotation the body does not have would be silently truncated by
+## the animator's clamp, so the motion that plays would not be the motion that
+## was authored. Clamping here keeps the two identical and keeps the library
+## honest. The pelvis is the root rotation, not a joint, so it is left alone.
+static func _fit_tracks(tracks: Dictionary) -> Dictionary:
+	var out := {}
+	for n in tracks:
+		var keys: Array = tracks[n]
+		var copy: Array = []
+		if n != "pelvis" and (Joints.RANGES.has(n) or Joints.HINGES.has(n)):
+			var lim: Array = Joints.limits_for(n)
+			for k in keys:
+				var v: Vector3 = k[1]
+				copy.append([k[0], Vector3(
+					clampf(v.x, lim[0], lim[1]),
+					clampf(v.y, lim[2], lim[3]),
+					clampf(v.z, lim[4], lim[5]))])
+		else:
+			for k in keys:
+				copy.append([k[0], k[1]])
+		out[n] = copy
+	return out
+
+## Largest authored rotation in a plan, in degrees. Used to compare how much
+## a plan actually moves the body.
+static func _track_peak(tracks: Dictionary) -> float:
+	var best := 0.0
+	for n in tracks:
+		for key in tracks[n]:
+			var v: Vector3 = key[1]
+			best = maxf(best, maxf(absf(v.x), maxf(absf(v.y), absf(v.z))))
+	return best
+
 static func _assemble(id: String, part: String, intensity: String, direction: String, style: String, src: Dictionary, procedural: bool) -> Dictionary:
 	var tracks: Dictionary = src.get("tracks", {})
 	var parts: Array = src.get("parts", _tracked_parts(tracks)).duplicate()
 	var dur: float = float(src.get("duration", DURATION.get(intensity, 0.85)))
 	if not procedural:
 		tracks = _lead_recovery(tracks, dur)
+	tracks = _fit_tracks(tracks)
+	if not procedural:
+		# Keep the hand-authored shape and timing, but never let a designed
+		# plan out-swing the procedural plans around it for the same body
+		# part: a light hit must not throw the body further than a heavy one.
+		# Only shrinking is allowed, so nothing gets louder than it was.
+		var ref: Dictionary = build_plan(part, intensity, direction, style, true)
+		if not ref.is_empty():
+			var want: float = _track_peak(ref.get("tracks", {}))
+			var have: float = _track_peak(tracks)
+			if have > 0.01 and want > 0.01 and have > want:
+				var k_scale: float = want / have
+				for n in tracks:
+					var scaled: Array = []
+					for key in tracks[n]:
+						scaled.append([key[0], Vector3(key[1]) * k_scale])
+					tracks[n] = scaled
 	for k in tracks:
 		if not parts.has(k):
 			parts.append(k)
@@ -312,11 +365,11 @@ static func _assemble(id: String, part: String, intensity: String, direction: St
 		"brace": bool(src.get("brace", false)),
 	}
 
-static func build_plan(part: String, intensity: String, direction: String, style: String) -> Dictionary:
+static func build_plan(part: String, intensity: String, direction: String, style: String, force_procedural: bool = false) -> Dictionary:
 	if not PARTS.has(part) or not INTENSITIES.has(intensity) or not DIRECTIONS.has(direction) or not STYLES.has(style):
 		return {}
 	var id := scenario_id(part, intensity, direction, style)
-	if DESIGNED.has(id):
+	if DESIGNED.has(id) and not force_procedural:
 		return _assemble(id, part, intensity, direction, style, DESIGNED[id], false)
 	# Procedural fallback: same family formulas as before, shaped into an
 	# impact / guard / settle timeline. Not hand-tuned or visually approved.
@@ -328,13 +381,43 @@ static func build_plan(part: String, intensity: String, direction: String, style
 	var primary: String = "torso" if part == "pelvis" else part
 	var targets := {}
 	if is_arm:
-		targets[primary] = Vector3(-0.45 * strength, 0.0, side * 0.35 * strength)
+		# Elbows only fold forward, so a hit on a forearm curls the arm in
+		# instead of trying to bend the joint backwards (which the old sign
+		# did, and the clamp then flattened the whole response).
+		var arm_base := primary.get_slice("_", 0)
+		var arm_side := primary.get_slice("_", 1)
+		if arm_base == "forearm":
+			targets[primary] = Vector3(0.55 * strength, 0.0, 0.0)
+			targets["upperarm_" + arm_side] = Vector3(-0.28 * strength, 0.0, side * 0.22 * strength)
+		elif arm_base == "hand":
+			targets[primary] = Vector3(-0.35 * strength, 0.0, side * 0.20 * strength)
+		else:
+			targets[primary] = Vector3(-0.45 * strength, 0.0, side * 0.35 * strength)
 		targets["torso"] = Vector3(0.10 * strength, 0.0, -side * 0.10 * strength)
 		if style == "guard":
-			targets["forearm_l"] = Vector3(-0.65 * strength, 0.0, -0.15)
-			targets["forearm_r"] = Vector3(-0.65 * strength, 0.0, 0.15)
+			# The elbows only bend one way (+X). A guard folds the hurt arm in
+			# over the wound and brings the other hand across to it; authoring
+			# the elbows the other way just got clamped flat and did nothing.
+			var sg := 1.0 if side < 0.0 else -1.0        # +1 on the left side
+			var hurt := "l" if side < 0.0 else "r"
+			var other := "r" if side < 0.0 else "l"
+			targets["forearm_" + hurt] = Vector3(0.95 + 0.45 * strength, 0.0, 0.0)
+			targets["upperarm_" + hurt] = Vector3(0.18 + 0.10 * strength, 0.0, -sg * 0.16)
+			targets["forearm_" + other] = Vector3(1.00 + 0.55 * strength, 0.0, 0.0)
+			targets["upperarm_" + other] = Vector3(0.38 + 0.22 * strength, -sg * 0.22, -sg * 0.20)
+			targets["head"] = Vector3(-0.10 * strength, -sg * 0.16 * strength, 0.0)
 	elif is_leg:
-		targets[primary] = Vector3(0.30 * strength, 0.0, side * 0.12 * strength)
+		# Knees are one-way too: a hit folds the knee (negative X) and the hip
+		# gives a little, rather than driving the shin through the joint.
+		var leg_base := primary.get_slice("_", 0)
+		var leg_side := primary.get_slice("_", 1)
+		if leg_base == "shin":
+			targets[primary] = Vector3(-0.45 * strength, 0.0, side * 0.10 * strength)
+			targets["thigh_" + leg_side] = Vector3(0.22 * strength, 0.0, 0.0)
+		elif leg_base == "foot":
+			targets[primary] = Vector3(-0.30 * strength, 0.0, side * 0.10 * strength)
+		else:
+			targets[primary] = Vector3(0.30 * strength, 0.0, side * 0.12 * strength)
 		targets["torso"] = Vector3(0.18 * strength, 0.0, -side * 0.15 * strength)
 	else:
 		targets[primary] = Vector3(0.28 * strength, 0.0, side * 0.08 * strength)
@@ -343,6 +426,15 @@ static func build_plan(part: String, intensity: String, direction: String, style
 		for key in targets:
 			var v: Vector3 = targets[key]
 			targets[key] = Vector3(-v.x, v.y, v.z)
+		# A hinge cannot reverse: hit from behind, the elbow still folds and
+		# the knee still bends, just less, because the joint blocks the limb
+		# and the shoulder, hip and torso take the rest of the impact.
+		for key in targets:
+			var v2: Vector3 = targets[key]
+			if key.begins_with("forearm"):
+				targets[key] = Vector3(0.7 * absf(v2.x), v2.y, v2.z)
+			elif key.begins_with("shin"):
+				targets[key] = Vector3(-0.7 * absf(v2.x), v2.y, v2.z)
 	elif direction == "side":
 		targets["torso"] = Vector3(0.0, side * 0.18 * strength, side * 0.22 * strength)
 	if style == "recover":
