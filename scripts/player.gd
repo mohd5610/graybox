@@ -1,4 +1,6 @@
 extends CharacterBody3D
+
+const AIBrain := preload("res://scripts/dummy_ai.gd")
 ## First-person controller with an AKM rifle viewmodel.
 
 signal hit_person
@@ -466,6 +468,7 @@ func _try_fire() -> void:
 	q.exclude = [get_rid()]
 	q.collide_with_areas = false
 	var hit := space.intersect_ray(q)
+	_report_shot(muzzle_pos, hit, bullet_dir)
 	if not hit.is_empty():
 		var col = hit.collider
 		var hit_pos: Vector3 = hit.position
@@ -496,6 +499,7 @@ func _shoot_ray(cam_dir: Vector3, damage: float, impulse: float) -> bool:
 	var q := PhysicsRayQueryParameters3D.create(muzzle_pos, muzzle_pos + bullet_dir * RANGE, BULLET_MASK)
 	q.exclude = [get_rid()]
 	var hit := space.intersect_ray(q)
+	_report_shot(muzzle_pos, hit, bullet_dir)
 	if hit.is_empty():
 		return false
 	var col = hit.collider
@@ -576,6 +580,7 @@ func _explode(g: RigidBody3D) -> void:
 ## Blast at `pos`: every person in range is hit (falloff with distance).
 func explode_at(pos: Vector3, radius := GRENADE_RADIUS, power := 1.0) -> void:
 	FX.explosion(pos, radius)
+	AIBrain.report_noise(pos, radius * 3.0)
 	var any := false
 	for p in get_tree().get_nodes_in_group("people"):
 		if is_instance_valid(p) and (p as Node3D).global_position.distance_to(pos) < radius + 1.5:
@@ -583,6 +588,12 @@ func explode_at(pos: Vector3, radius := GRENADE_RADIUS, power := 1.0) -> void:
 			any = true
 	if any:
 		hit_person.emit()
+
+## Tell the people's brains a round flew along this path (they hear it, and
+## one that snaps past close makes them flinch).
+func _report_shot(from: Vector3, hit: Dictionary, dir: Vector3) -> void:
+	var to: Vector3 = hit.position if not hit.is_empty() else from + dir * 60.0
+	AIBrain.report_shot(from, to)
 
 func _kick_shot() -> void:
 	_muzzle_flash.visible = true

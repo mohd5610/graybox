@@ -20,6 +20,7 @@ extends Node3D
 ## from assets/rthro/T-Pose.fbx by tools/bake_rthro.gd).
 
 signal died(person)
+signal gore_event(text: String, sub: String)   # kill feed lines for the HUD
 
 const Reactions := preload("res://scripts/dummy_reactions.gd")
 const Rig := preload("res://scripts/body_rig.gd")
@@ -86,6 +87,7 @@ var loco                            # Locomotion (balance, stepping, walking)
 var _loco_xf = null                 # node transform last written by the locomotion
 
 var _skin_mat: StandardMaterial3D
+var gfx                             # PersonGore: skin blood, spray, pools, smears
 var _recent_dmg := 0.0              # torso
 var _pelvis_dmg := 0.0
 var _leg_dmg := {"l": 0.0, "r": 0.0}
@@ -98,6 +100,8 @@ var _cur_xf: Dictionary = {}
 var _phys_t := 0.0                  # time since the body went physical
 var _rest_t := 0.0                  # time the body has been at rest on the floor
 var _buckle := ""                   # leg that gave way
+var _last_blast_ms := -100000
+var death_reason := ""
 var _death_kind := ""               # "head" | "body"
 var _temp_exceptions: Array = []    # [a, b] part-name pairs overlapping when going physical
 var _temp_check := 0.0
@@ -143,6 +147,8 @@ var _kneel_cd := 0.0
 var _hit_impulse := 1.0
 var _kneel_t := 0.0                 # time spent kneeling (blood loss)
 var _blood_kneeled := false
+var _impact_t := -1.0                # time since the falling body met the floor (-1 = not yet)
+var _fall_dir_keep := Vector3.ZERO
 
 func _init() -> void:
 	rng.seed = randi()
@@ -259,6 +265,9 @@ func _ready() -> void:
 		visor.material_override = _make_dark_mat()
 		visor.position = Vector3(0.0, hsize.y * 0.07, -hsize.z * 0.48)
 		head.add_child(visor)
+
+	gfx = load("res://scripts/person_gore.gd").new(self)
+	gfx.setup(_skin_mat.albedo_color)
 
 	anim = Animator.new(part_defs)
 	rig = anim.rig
@@ -426,6 +435,8 @@ func _physics_process(delta: float) -> void:
 	_impact_cd = maxf(0.0, _impact_cd - delta)
 	_kneel_cd = maxf(0.0, _kneel_cd - delta)
 	_bleed_tick(delta)
+	if gfx != null and is_inside_tree():
+		gfx.tick(delta, _bleeds, _bleed_rate() if not _bleeds.is_empty() else 0.0)
 	match state:
 		"idle", "stagger":
 			_standing_tick(delta)
@@ -454,7 +465,12 @@ func _standing_tick(delta: float) -> void:
 	anim.foot_targets = loco.foot_targets(nx)
 	anim.loco_layer = loco.body_layer()
 	anim.walking = loco.gait
-	anim.look_target = _camera_local()
+	if ai != null and ai.look_point != null:
+		anim.look_target = to_local(ai.look_point)
+	elif ai != null and ai.alarm > 0.0 or ai != null and ai.mode in ["walk", "flee", "cover", "run_open", "circles"]:
+		anim.look_target = to_local(global_position + (loco.v_des as Vector3).normalized() * 6.0 + Vector3.UP * 1.5) if (loco.v_des as Vector3).length() > 0.1 else null
+	else:
+		anim.look_target = _camera_local()
 	_apply_pose(anim.update(delta))
 	if loco.fall_request and not ragdoll and not dead:
 		_stumble_fall()
@@ -503,10 +519,26 @@ func _physics_phase(delta: float) -> void:
 	var tones := {}
 	var target: Dictionary
 	var tone := 0.0
-	if _phys_t < BRACE_TIME and _rest_t < 0.3:
+	if _phys_t < BRACE_TIME + (0.35 if _impact_t >= 0.0 else 0.0) and _rest_t < 0.3:
 		var fall := _fall_dir_pelvis()
-		target = Muscles.brace_pose(fall, _buckle, clampf(_phys_t / 0.18, 0.0, 1.0))
-		tone = 0.55
+		if _impact_t < 0.0:
+			_fall_dir_keep = fall
+		# a weak, bleeding body hardly protects itself; a strong one reaches
+		# out hard
+		var will := clampf((blood - BLOOD_COLLAPSE) / (1.0 - BLOOD_COLLAPSE), 0.15, 1.0)
+		target = Muscles.brace_pose(_fall_dir_keep, _buckle, clampf(_phys_t / 0.18, 0.0, 1.0) * lerpf(0.45, 1.0, will))
+		tone = 0.55 * lerpf(0.5, 1.0, will)
+		_check_impact()
+		if _impact_t >= 0.0:
+			# landed: the arms give and fold to soak it up, the head keeps off
+			# the floor for a moment, then everything lets go
+			_impact_t += delta
+			var u := clampf(_impact_t / 0.3, 0.0, 1.0)
+			target = Rig.blend(target, Muscles.absorb_pose(_fall_dir_keep), u)
+			for s2 in ["l", "r"]:
+				tones["upperarm_" + s2] = lerpf(tone, 0.16, u)
+				tones["forearm_" + s2] = lerpf(tone, 0.1, u)
+			tones["head"] = 0.5 * will
 		if _buckle != "":
 			for n in ["thigh_", "shin_", "foot_"]:
 				tones[n + _buckle] = 0.03
@@ -527,6 +559,33 @@ func _physics_phase(delta: float) -> void:
 		act = _phys_t > _floor_next and (_rest_t > 0.3 or _phys_t > _floor_next + 1.2)
 	if act and _roll_t <= 0.0:
 		_floor_action()
+
+## The first moment the falling body meets the floor (hands, elbows, knees,
+## hips or chest close to it while still dropping). A fast fall carries on as
+## a roll over the shoulder / hip.
+func _check_impact() -> void:
+	if _impact_t >= 0.0 or _phys_t < 0.08:
+		return
+	var floor_y := global_position.y
+	var pel: RigidBody3D = parts["pelvis"]
+	var low := 9.0
+	for n in ["hand_l", "hand_r", "forearm_l", "forearm_r", "torso", "pelvis", "shin_l", "shin_r"]:
+		if parts.has(n) and not part_detached[n]:
+			low = minf(low, (parts[n] as RigidBody3D).global_position.y - floor_y)
+	var chest_h: float = (parts["torso"] as RigidBody3D).global_position.y - floor_y if parts.has("torso") and not part_detached["torso"] else pel.global_position.y - floor_y
+	if low > 0.09 and chest_h > 0.42:
+		return
+	_impact_t = 0.0
+	var v := pel.linear_velocity
+	var hv := Vector3(v.x, 0.0, v.z)
+	if hv.length() > 2.3 and not dead:
+		# momentum rolls the body over: about the horizontal axis across the
+		# direction it's going (a sideways fall rolls over the shoulder)
+		var axis := Vector3.UP.cross(hv.normalized())
+		var w := clampf((hv.length() - 2.3) * 1.6, 0.0, 3.5)
+		for n in ["torso", "pelvis"]:
+			if parts.has(n) and not part_detached[n]:
+				(parts[n] as RigidBody3D).angular_velocity += axis * w
 
 func _fall_dir_pelvis() -> Vector3:
 	var v := Vector3.ZERO
@@ -567,13 +626,13 @@ func _on_body_entered(_other: Node, pname: String) -> void:
 	if spd > 2.6:
 		FX.dust_burst(pos, Vector3.UP, int(remap(strength, 0.0, 1.0, 3.0, 14.0)), 0.7 + strength * 1.6)
 	FX.slam.emit(pos, strength)
-	if core and spd > IMPACT_SPLAT_SPEED:
-		FX.blood_pool(pos)
-		var slide := b.linear_velocity
-		slide.y = 0.0
-		if slide.length() > 0.5:
-			FX.blood_pool(pos + slide.normalized() * 0.45)
-		FX.blood_burst(pos, Vector3.UP, int(clampf(spd * 3.0, 8.0, 34.0)), 0.55, 80.0)
+	# a bloody part slapping the floor or a wall splats and throws drops
+	var bl: float = gfx.blood_on(pname) if gfx != null else 0.0
+	if gfx != null and gfx.gore != null and (bl > 0.15 or (core and not _bleeds.is_empty())) and spd > IMPACT_SPLAT_SPEED * 0.8:
+		var g = gfx.gore
+		var vel := b.linear_velocity
+		g.splat_toward(pos, vel if vel.length() > 0.3 else Vector3.DOWN, rng.randi_range(0, 1), clampf(0.12 + spd * 0.04, 0.12, 0.4) * clampf(bl * 2.0, 0.6, 1.4), 0.5)
+		g.spray(pos, Vector3.UP - vel.normalized() * 0.3, int(clampf(spd * 2.0, 4.0, 18.0) * clampf(bl * 2.0, 0.5, 1.5)), 0.4 + spd * 0.06, 70.0, 0.9, self)
 
 # ---------------------------------------------------------------- damage
 
@@ -633,10 +692,8 @@ func take_hit(part_name: String, world_pos: Vector3, dir: Vector3, damage: float
 
 func _hurt(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 	var body: RigidBody3D = parts[pname]
-	FX.blood_burst(world_pos, dir + Vector3(0, 0.2, 0), int(clampf(10.0 + dmg * 0.7, 10.0, 48.0)), 1.0 + minf(dmg / 120.0, 0.6))
-	FX.blood_burst(world_pos, -dir + Vector3(0, 0.6, 0), int(clampf(4.0 + dmg * 0.2, 4.0, 14.0)), 0.7, 55.0)
-	FX.blood_pool(world_pos + dir * 0.9)
-	FX.blood_pool(world_pos)
+	if gfx != null:
+		gfx.on_hit(pname, world_pos, dir, dmg, _thickness(pname, dir))
 	FX.play("squelch", randf_range(-8.0, -4.0), randf_range(0.85, 1.2))
 	_add_wound(body, world_pos, dir)
 	if not part_detached[pname]:
@@ -799,6 +856,7 @@ func _go_physical() -> void:
 		return
 	ragdoll = true
 	_phys_t = 0.0
+	_impact_t = -1.0
 	_rest_t = 0.0
 	_floor_t = 0.0
 	_floor_next = -1.0
@@ -1174,6 +1232,26 @@ func _hit_push(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> v
 
 # ---------------------------------------------------------------- blood
 
+## How far a round travels through part `pname` going along `dir` (m).
+func _thickness(pname: String, dir: Vector3) -> float:
+	var sz: Vector3 = part_defs[pname].size
+	var b: Basis = (parts[pname] as RigidBody3D).global_transform.basis.orthonormalized()
+	var ld := (b.inverse() * dir.normalized()).abs()
+	# the slab the ray crosses: the smallest axis-limited path through the box
+	var t := 1e9
+	for i in 3:
+		if ld[i] > 0.05:
+			t = minf(t, sz[i] / ld[i])
+	return clampf(t * 0.8, 0.06, 0.4)
+
+## Something bloody landed on this body (another person's blood).
+func add_stain(pname: String, world_pos: Vector3, size: float, _unused := 0.0) -> void:
+	if gfx != null:
+		gfx.add_stain(pname, world_pos, size)
+
+func body_rids() -> Array:
+	return gfx.body_rids() if gfx != null else []
+
 func _add_bleed(pname: String, world_pos: Vector3, dmg: float) -> void:
 	var base := pname.get_slice("_", 0)
 	var body: RigidBody3D = parts[pname]
@@ -1208,8 +1286,9 @@ func _bleed_tick(delta: float) -> void:
 		# wounds clot; a dead heart stops pumping and they just ooze out
 		b.rate = float(b.rate) * exp(-delta / float(b.tau))
 		if dead:
-			b.rate = float(b.rate) * exp(-delta / 8.0)
-		if float(b.rate) < 0.00025:
+			# no pressure any more: the wounds drain with gravity and pool
+			b.rate = float(b.rate) * exp(-delta / 22.0)
+		if float(b.rate) < (0.00012 if dead else 0.00025):
 			_bleeds.remove_at(i)
 			continue
 		total += float(b.rate)
@@ -1220,28 +1299,7 @@ func _bleed_tick(delta: float) -> void:
 		if blood < BLOOD_DEATH:
 			_bleed_out()
 			return
-	if not is_inside_tree():
-		return
-	var src := _pick_bleed()
-	var wb: RigidBody3D = parts[src.part]
-	var wpos: Vector3 = wb.global_transform * (src.local as Vector3)
-	_drip_t -= delta
-	if _drip_t <= 0.0 and total > 0.0006:
-		FX.blood_burst(wpos, Vector3.DOWN, rng.randi_range(1, 2 + int(total * 300.0)), 0.14, 22.0)
-		_drip_t = clampf(0.006 / total, 0.1, 1.2) * rng.randf_range(0.7, 1.3)
-		if ragdoll and total > 0.0015:
-			# lying still: it pools under the wound
-			FX.blood_drip(wpos, rng.randf_range(0.2, 0.42) * clampf(total / 0.006, 0.6, 1.5))
-	# a trail of drops where the body moves
-	var hp := (parts["pelvis"] as RigidBody3D).global_position
-	hp.y = 0.0
-	if _trail_last == Vector3.ZERO:
-		_trail_last = hp
-	_trail_d += hp.distance_to(_trail_last)
-	_trail_last = hp
-	if _trail_d > rng.randf_range(0.28, 0.55) and total > 0.0012:
-		_trail_d = 0.0
-		FX.blood_drip(wpos, rng.randf_range(0.08, 0.2) * clampf(total / 0.006, 0.6, 1.6))
+	# the visible side (drops, soaking, pools, trails) is in PersonGore
 
 ## Blood loss is fatal: the body just goes.
 func _bleed_out() -> void:
@@ -1406,6 +1464,7 @@ func _roll_tick(delta: float) -> Dictionary:
 ## A blast at `center`: fragments wound the parts facing it, the shock wave
 ## throws the body (falloff with distance), close enough and it's fatal.
 func blast(center: Vector3, radius: float, power := 1.0) -> void:
+	_last_blast_ms = Time.get_ticks_msec()
 	var ref: Vector3 = (parts["pelvis"] as RigidBody3D).global_position
 	if parts.has("torso") and not part_detached["torso"]:
 		ref = (parts["torso"] as RigidBody3D).global_position
@@ -1433,7 +1492,8 @@ func blast(center: Vector3, radius: float, power := 1.0) -> void:
 		var b: RigidBody3D = parts[n]
 		var pos := b.global_position - (b.global_position - center).normalized() * 0.06
 		var dmg: float = total * float(share[i])
-		FX.blood_burst(pos, dir + Vector3(0, 0.3, 0), int(clampf(dmg * 0.5, 6.0, 30.0)), 1.1)
+		if gfx != null:
+			gfx.on_tear(n, pos, dir, dmg)
 		_add_wound(b, pos, dir)
 		_add_bleed(n, pos, dmg)
 		part_hp[n] = float(part_hp[n]) - dmg
@@ -1443,7 +1503,8 @@ func blast(center: Vector3, radius: float, power := 1.0) -> void:
 			_on_part_destroyed(n, pos, dir, dmg * 1.5)
 	if ai != null and not dead:
 		ai.on_hit(dir, total)
-	FX.blood_pool(ref)
+	if gfx != null and gfx.gore != null and f > 0.3:
+		gfx.gore.gibs(ref, dir, int(3 + f * 8.0), 3.0 + f * 3.0, f > 0.6)
 	# the shock wave
 	if not dead and not ragdoll and f < 0.16:
 		if state == "idle" or state == "stagger":
@@ -1514,14 +1575,17 @@ func _on_part_destroyed(pname: String, world_pos: Vector3, dir: Vector3, dmg: fl
 			var neck_pos: Vector3 = parts["torso"].global_transform * (part_defs["head"].pivot - part_defs["torso"].pos)
 			_collapse(dir, world_pos, dmg, pname)
 			_sever(pname, dir, 1.0)
-			FX.blood_burst(neck_pos, Vector3.UP, 46, 1.5, 50.0)
-			FX.blood_pool(neck_pos + dir * 0.6)
+			if gfx != null:
+				gfx.on_destroyed(pname, world_pos, dir, dmg)
+				if gfx.gore != null:
+					gfx.gore.spurt(neck_pos, Vector3.UP + dir * 0.2, 1.2, self)
 		"torso":
-			FX.blood_burst(world_pos, Vector3.UP, 70, 1.6, 70.0)
-			FX.blood_pool(world_pos + dir * 0.5)
+			if gfx != null:
+				gfx.on_destroyed(pname, world_pos, dir, dmg)
 			_collapse(dir, world_pos, dmg, pname)
 		"pelvis":
-			FX.blood_burst(world_pos, Vector3.UP, 50, 1.4, 70.0)
+			if gfx != null:
+				gfx.on_destroyed(pname, world_pos, dir, dmg)
 			_collapse(dir, world_pos, dmg, pname)
 		_:
 			if pname.begins_with("shin") or pname.begins_with("foot"):
@@ -1529,7 +1593,8 @@ func _on_part_destroyed(pname: String, world_pos: Vector3, dir: Vector3, dmg: fl
 			if pname.begins_with("thigh"):
 				_collapse(dir, world_pos, dmg, pname)
 			_sever(pname, dir, 1.0)
-			FX.blood_burst(world_pos, dir + Vector3.UP, 30, 1.3, 60.0)
+			if gfx != null:
+				gfx.on_destroyed(pname, world_pos, dir, dmg)
 
 func _group_of(pname: String) -> Array:
 	# pname plus all still-attached descendants
@@ -1571,17 +1636,40 @@ func _sever(pname: String, dir: Vector3, push: float) -> void:
 	# the stump bleeds hard
 	if parent != "" and parts.has(parent) and not part_detached.get(parent, true):
 		var pb: RigidBody3D = parts[parent]
-		_bleeds.append({"part": parent, "local": pb.to_local(pb.global_transform * (part_defs[pname].pivot - part_defs[parent].pos)),
-			"rate": 0.022 * float(traits.bleed) * bleed_mult, "tau": 30.0})
+		var stump_l: Vector3 = part_defs[pname].pivot - part_defs[parent].pos
+		var stump_w: Vector3 = pb.global_transform * stump_l
+		# a severed artery: it pumps with the heartbeat out of the stump
+		_bleeds.append({"part": parent, "local": pb.to_local(stump_w),
+			"rate": 0.022 * float(traits.bleed) * bleed_mult, "tau": 30.0, "artery": true,
+			"out": stump_l.normalized() if stump_l.length() > 0.01 else Vector3.UP, "pumps": 7})
+		if gfx != null:
+			gfx.on_sever(parent, pname, stump_w)
 	# the stump and the severed piece start out touching: let them separate
 	if parent != "" and parts.has(parent):
 		parts[pname].add_collision_exception_with(parts[parent])
 	FX.play("squelch", -2.0, 0.7)
+	if not dead and pname != "head":
+		var what := "ARM" if (pname.begins_with("upper") or pname.begins_with("fore") or pname.begins_with("hand")) else "LEG"
+		gore_event.emit(what + " SEVERED", "still alive")
 
 func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := "", bled := false) -> void:
 	if not dead:
 		dead = true
+		if Time.get_ticks_msec() - _last_blast_ms < 400:
+			death_reason = "BLOWN APART"
+		elif pname == "head":
+			death_reason = "HEADSHOT"
+		elif bled:
+			death_reason = "BLED OUT"
+		elif pname == "torso" or pname == "pelvis":
+			death_reason = "TORSO DESTROYED"
+		elif pname.begins_with("thigh"):
+			death_reason = "LEG BLOWN OFF"
+		else:
+			death_reason = "KILLED"
 		died.emit(self)
+		gore_event.emit(death_reason, "")
+		load("res://scripts/dummy_ai.gd").report_casualty(global_position, true)
 	anim.reset_motion()
 	anim.clear_injuries()
 	var was_physical := ragdoll and state != "getup"
@@ -1612,7 +1700,6 @@ func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := ""
 	elif not was_physical:
 		# a fatal body hit: the chest is driven back and the body folds
 		_nudge_upper(d, 0.7, Vector3.ZERO)
-	FX.blood_pool(global_position)
 	FX.play("squelch", 0.0, 0.8)
 	FX.play("thud", -3.0, 0.55)
 	FX.slowmo(0.28, 0.6)
