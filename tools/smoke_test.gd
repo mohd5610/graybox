@@ -76,6 +76,9 @@ func _run() -> void:
 	# lies there a moment -> gets back up alive
 	var p3: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
 	await get_tree().physics_frame
+	p3.traits.kneel = 0.0     # this one falls (the knee catch is tested below)
+	p3.traits.knock = 1.0     # a "tough" one may shrug the hit off
+	p3.floor_acts = false     # plain get-up here (floor behaviour is tested below)
 	p3.take_hit("thigh_l", p3.parts["thigh_l"].global_position, Vector3(0, 0, -1), 30.0)
 	_check(not p3.ragdoll and not p3.dead, "a single leg bullet does not knock the person down")
 	await _frames(10)
@@ -94,6 +97,148 @@ func _run() -> void:
 	await _frames(20)
 	_check(p3.parts["torso"].global_position.y > 1.1, "back on feet at standing height (torso y=%.2f)" % p3.parts["torso"].global_position.y)
 	_check(main.downed == 0, "knockdown survivor is not counted as downed (downed=%d)" % main.downed)
+	main.clear_people()
+	await get_tree().process_frame
+
+	# 5b2) caught on one knee: the leg gives way, the knee goes down, it stands again
+	var pk: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
+	await get_tree().physics_frame
+	pk.traits.kneel = 1.0
+	pk.traits.knock = 1.0     # a "tough" one may shrug the hit off
+	pk.take_hit("thigh_r", pk.parts["thigh_r"].global_position, Vector3(0, 0, -1), 30.0)
+	await _frames(10)
+	pk.take_hit("shin_r", pk.parts["shin_r"].global_position, Vector3(0, 0, -1), 30.0)
+	_check(pk.state == "getup" and not pk.ragdoll and pk._floor_kind == "kneel", "leg hit can be caught on one knee (no ragdoll)")
+	var knee_lo := 9.0
+	var stood := -1
+	for f in 400:
+		await get_tree().physics_frame
+		var shin: Vector3 = pk.parts["shin_r"].global_transform * (pk.part_defs["shin_r"].pivot - pk.part_defs["shin_r"].pos)
+		knee_lo = minf(knee_lo, shin.y)
+		if pk.state == "idle":
+			stood = f
+			break
+	_check(knee_lo < 0.16, "the knee reaches the floor (knee y=%.2f)" % knee_lo)
+	_check(stood > 0 and not pk.dead, "stands back up from the knee (after %d frames)" % stood)
+	main.clear_people()
+	await get_tree().process_frame
+
+	# 5b3) shot while getting up: knocked back down from the get-up pose
+	var pg: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
+	await get_tree().physics_frame
+	pg.traits.kneel = 0.0
+	pg.traits.knock = 1.0     # a "tough" one may shrug the hit off
+	pg.floor_acts = false        # this check is about the plain get-up
+	pg.bleed_mult = 0.0
+	pg.take_hit("pelvis", pg.parts["pelvis"].global_position, Vector3(0, 0, -1), 50.0)
+	var mid := false
+	for f in 600:
+		await get_tree().physics_frame
+		if pg.state == "getup" and pg.getup.time > 1.2:
+			mid = true
+			break
+	_check(mid, "knocked-down person starts getting up")
+	var tz: Vector3 = pg.parts["torso"].global_position
+	pg.take_hit("torso", tz, Vector3(0, 0, -1), 20.0)
+	_check(pg.state == "down" and pg.ragdoll and not pg.parts["torso"].freeze, "a hit mid-get-up knocks it back down (physical)")
+	await _frames(30)
+	_check(pg.parts["torso"].global_position.distance_to(tz) > 0.05, "knocked back from the get-up pose (moved %.2f m)" % pg.parts["torso"].global_position.distance_to(tz))
+	main.clear_people()
+	await get_tree().process_frame
+
+	# 5b4) bleeding out: blood drains, the body goes down and dies
+	var pb: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
+	await get_tree().physics_frame
+	var died0: int = main.downed
+	pb.blood = 0.5
+	pb._add_bleed("torso", pb.parts["torso"].global_position, 120.0)
+	var bled := -1
+	for f in 1500:
+		await get_tree().physics_frame
+		if pb.dead:
+			bled = f
+			break
+	_check(bled > 0 and main.downed == died0 + 1, "bleeding out kills (after %d frames, blood %.2f)" % [bled, pb.blood])
+	await _frames(90)
+	_check(pb.parts["torso"].global_position.y < 0.6, "bled-out body is on the floor (torso y=%.2f)" % pb.parts["torso"].global_position.y)
+	main.clear_people()
+	await get_tree().process_frame
+
+	# 5b6) down with a shot leg: it keeps trying things (get-up, crawl, roll)
+	# and never just lies frozen; a prone body really crawls forward
+	var pc: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
+	await get_tree().physics_frame
+	pc.traits.kneel = 0.0
+	pc.traits.knock = 1.0     # a "tough" one may shrug the hit off
+	pc.bleed_mult = 0.0
+	pc.take_hit("thigh_r", pc.parts["thigh_r"].global_position, Vector3(0, 0, -1), 40.0)
+	pc.take_hit("pelvis", pc.parts["pelvis"].global_position, Vector3(0, 0, -1), 60.0)
+	var idle_run := 0
+	var longest_idle := 0
+	var kinds := {}
+	for f in 1500:
+		await get_tree().physics_frame
+		if pc.state == "down":
+			idle_run += 1
+			longest_idle = maxi(longest_idle, idle_run)
+		else:
+			idle_run = 0
+			if pc.state == "getup":
+				kinds[pc._floor_kind] = true
+		if pc.state == "idle" and f > 60:
+			break
+	_check(longest_idle < 60 * 10, "a downed person doesn't lie frozen (longest wait %.1f s)" % (longest_idle / 60.0))
+	_check(not kinds.is_empty(), "a downed person acts from the floor (%s)" % str(kinds.keys()))
+	main.clear_people()
+	await get_tree().process_frame
+	var pw: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
+	await get_tree().physics_frame
+	pw.traits.kneel = 0.0
+	pw.traits.knock = 1.0     # a "tough" one may shrug the hit off
+	pw.bleed_mult = 0.0
+	pw.floor_acts = false
+	pw.take_hit("torso", pw.parts["torso"].global_position, Vector3(0, 0, -1), 70.0)
+	var crawled := false
+	var c0 := Vector3.ZERO
+	var rolls := 0
+	for f in 1500:
+		await get_tree().physics_frame
+		if pw.state == "down":
+			pw._floor_t = 100.0     # the test drives this body's floor actions
+		if pw.state == "down" and pw._rest_t > 0.3 and pw._phys_t > 1.0 and pw._roll_t <= 0.0:
+			if not pw._is_prone():
+				if rolls < 1:
+					rolls += 1
+					pw._roll_over("front")
+					continue
+				break
+			c0 = pw.parts["pelvis"].global_position
+			pw._start_getup("crawl")
+			crawled = pw.state == "getup" and pw._floor_kind == "crawl"
+			break
+	_check(rolls == 0 or pw._is_prone(), "a body on its back can roll onto its front (facing y %.2f)" % pw._facing_y())
+	if c0 != Vector3.ZERO:
+		_check(crawled, "a prone body can start crawling")
+		var moved := 0.0
+		for f in 300:
+			await get_tree().physics_frame
+			if pw.state != "getup":
+				break
+			moved = maxf(moved, Vector2(pw.parts["pelvis"].global_position.x - c0.x, pw.parts["pelvis"].global_position.z - c0.z).length())
+		_check(moved > 0.25, "the crawl moves the body along the floor (%.2f m)" % moved)
+	else:
+		print("  (crawl check skipped: rolls %d state %s)" % [rolls, pw.state])
+	main.clear_people()
+	await get_tree().process_frame
+
+	# 5b5) a grenade blast throws the body
+	var pn: Node3D = main._spawn_person_at(Vector3(-2.0, 0.0, 2.0))
+	await get_tree().physics_frame
+	var tb0: Vector3 = pn.parts["torso"].global_position
+	pn.blast(pn.global_position + Vector3(0.8, 0.2, 0.0), 6.0, 1.0)
+	await _frames(40)
+	_check(pn.ragdoll, "a close blast knocks the body over")
+	_check(pn.parts["torso"].global_position.x < tb0.x - 0.4, "thrown away from the blast (dx=%.2f)" % (pn.parts["torso"].global_position.x - tb0.x))
 	main.clear_people()
 	await get_tree().process_frame
 

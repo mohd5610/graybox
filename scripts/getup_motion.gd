@@ -21,12 +21,13 @@ var time := 0.0
 var duration := 0.0
 var done := false
 var missing: Dictionary = {}
+var sc := 1.0            # body height scale: authored distances are for sc = 1
 
 func _init(rig_) -> void:
 	rig = rig_
 
 static func key(t: float, d: Dictionary, ik: Dictionary = {}, ground := true) -> Dictionary:
-	return {"t": t, "pose": Rig.from_deg(d), "ik": ik, "ground": ground}
+	return {"t": t, "pose": Rig.from_deg(d), "ik": ik.duplicate(true), "ground": ground}
 
 func start(captured: Dictionary, prone: bool, stance: Dictionary, missing_: Dictionary) -> void:
 	missing = missing_
@@ -123,11 +124,18 @@ func start(captured: Dictionary, prone: bool, stance: Dictionary, missing_: Dict
 			"upperarm_l": Vector3(22, 0, 8), "forearm_l": Vector3(22, 0, 0),
 			"upperarm_r": Vector3(18, 0, -8), "forearm_r": Vector3(25, 0, 0),
 		}, {"leg_l": [fl, fl + Vector3(0.3, 0.8, -1.0)], "leg_r": [fr, fr + Vector3(-0.3, 0.8, -1.0)]}, false))
-	# finish in the standing stance with both feet planted at the stance spot
-	var end := {"t": keys[keys.size() - 1].t + 0.65, "pose": Rig.copy_pose(stance), "ground": false,
+	_finish_keys(stance, 0.65)
+
+## Close the sequence in the standing stance (both feet at the stance spot)
+## and bake every key's contacts into its joint angles.
+func _finish_keys(stance: Dictionary, last: float) -> void:
+	var ank_l: Vector3 = rig.piv["foot_l"]
+	var ank_r: Vector3 = rig.piv["foot_r"]
+	var end := {"t": keys[keys.size() - 1].t + last, "pose": Rig.copy_pose(stance), "ground": false,
 		"ik": {"leg_l": [ank_l, ank_l + Vector3(0.12, 0.8, -1.0)], "leg_r": [ank_r, ank_r + Vector3(-0.12, 0.8, -1.0)]}}
 	keys.append(end)
 	duration = float(end.t)
+	_scale_keys(keys.size() - 1)
 	for i in range(1, keys.size()):
 		if keys[i].ground:
 			_ground_key(keys[i])
@@ -135,6 +143,131 @@ func start(captured: Dictionary, prone: bool, stance: Dictionary, missing_: Dict
 		# moves through solved poses (a limb that gains or loses a contact no
 		# longer swings through a straight, floor-penetrating leg on the way)
 		_solve(keys[i].pose, keys[i].ik)
+
+## Caught on one knee: leg `s` gives way and its knee drops to the floor, the
+## other foot stays planted ahead; held for `hold` seconds, then the person
+## pushes up off the front knee and stands. `hold` < 0 means stay down
+## (the caller decides what happens next, e.g. a collapse from blood loss).
+func start_kneel(captured: Dictionary, s: String, stance: Dictionary, missing_: Dictionary, hold: float, drop_t := 0.42) -> void:
+	missing = missing_
+	time = 0.0
+	done = false
+	var o := "r" if s == "l" else "l"
+	var sg := 1.0 if s == "l" else -1.0       # side of the hurt leg (+x = left)
+	var ank_o: Vector3 = rig.piv["foot_" + o]
+	var ank_s: Vector3 = rig.piv["foot_" + s]
+	var ah: float = ank_o.y
+	keys = [{"t": 0.0, "pose": captured, "ik": {}, "ground": false}]
+	var front := Vector3(ank_o.x - sg * 0.02, ah, ank_o.z - 0.3)
+	var front_pole := front + Vector3(-sg * 0.1, 0.6, -1.0)
+	var kneel := {
+		"root_pos": Vector3(0, 0, 0.12), "root": Vector3(-12, 0, sg * 3.0),
+		"head": Vector3(10, 0, 0), "torso": Vector3(-10, 0, 0),
+		"thigh_" + s: Vector3(12, 0, sg * 3.0), "shin_" + s: Vector3(-108, 0, 0), "foot_" + s: Vector3(25, 0, 0),
+	}
+	# good-side hand braces on the front knee, the other grabs the wound
+	var ik := {"leg_" + o: [front, front_pole],
+		"arm_" + o: [Vector3(ank_o.x - sg * 0.03, 0.58, ank_o.z - 0.22), Vector3(-sg * 0.7, 0.9, 0.3)],
+		"arm_" + s: [Vector3(sg * 0.13, 0.5, 0.0), Vector3(sg * 0.7, 0.8, 0.5)]}
+	keys.append(key(drop_t, kneel, ik))
+	if hold < 0.0:
+		var k2 := key(drop_t + 30.0, kneel, ik)
+		keys.append(k2)
+		duration = float(k2.t)
+		_scale_keys(keys.size())
+		for i in range(1, keys.size()):
+			_ground_key(keys[i])
+			_solve(keys[i].pose, keys[i].ik)
+		return
+	keys.append(key(drop_t + hold, kneel, ik))
+	# push up off the front knee, the hurt leg comes under the body
+	keys.append(key(drop_t + hold + 0.6, {
+		"root_pos": Vector3(0, -0.2, 0.06), "root": Vector3(-16, 0, 0),
+		"head": Vector3(2, 0, 0), "torso": Vector3(-6, 0, 0),
+		"upperarm_" + s: Vector3(14, 0, sg * 8.0), "forearm_" + s: Vector3(25, 0, 0),
+	}, {"leg_" + o: [front, front_pole],
+		"leg_" + s: [Vector3(ank_s.x, ah, ank_s.z + 0.1), Vector3(ank_s.x, 0.6, -1.0)],
+		"arm_" + o: [Vector3(ank_o.x - sg * 0.03, 0.6, ank_o.z - 0.2), Vector3(-sg * 0.7, 0.9, 0.3)]}, false))
+	_finish_keys(stance, 0.6)
+
+## Army crawl, face down: reach ahead with one forearm, plant it, pull the
+## body up to it while the opposite knee draws up the side and pushes; then
+## the other side. `drag` ("l"/"r"/"") is a leg that can't help: it stays
+## straight and is dragged along. Ends lying flat (the caller goes physical).
+## Node frame: origin under the hips, -Z toward the head.
+func start_crawl(captured: Dictionary, cycles: int, missing_: Dictionary, drag: String) -> void:
+	missing = missing_
+	time = 0.0
+	done = false
+	keys = [{"t": 0.0, "pose": captured, "ik": {}, "ground": false}]
+	var z := 0.0
+	var hand := {"l": Vector3(0.24, 0.04, -0.5), "r": Vector3(-0.24, 0.04, -0.5)}
+	var t := 0.5
+	keys.append(key(t, _crawl_pose(z, "", "", drag, 0.0), _crawl_ik(hand, z)))
+	var stride := 0.2 if drag == "" else 0.16
+	for c in cycles * 2:
+		var side := "l" if c % 2 == 0 else "r"
+		var o := "r" if side == "l" else "l"
+		var sg := 1.0 if side == "l" else -1.0
+		# reach: the forearm goes ahead, the opposite knee draws up the side
+		t += 0.42
+		hand[side] = Vector3(sg * 0.22, 0.04, z - 0.88)
+		keys.append(key(t, _crawl_pose(z, side, o, drag, 1.0), _crawl_ik(hand, z, side)))
+		# pull: the body slides up to the planted forearm, the knee pushes
+		t += 0.55
+		z -= stride
+		keys.append(key(t, _crawl_pose(z, side, o, drag, 0.2), _crawl_ik(hand, z)))
+	t += 0.45
+	keys.append(key(t, _crawl_pose(z, "", "", drag, 0.0), _crawl_ik(hand, z)))
+	duration = t
+	_scale_keys(keys.size())
+	for i in range(1, keys.size()):
+		_ground_key(keys[i])
+		_solve(keys[i].pose, keys[i].ik)
+
+func _crawl_pose(z: float, reach: String, knee: String, drag: String, amt: float) -> Dictionary:
+	var rs := 1.0 if reach == "l" else -1.0
+	var d := {
+		"root_pos": Vector3(0, 0, z), "root": Vector3(-88, (rs * 6.0 * amt) if reach != "" else 0.0, (rs * 5.0 * amt) if reach != "" else 0.0),
+		"head": Vector3(26, 0, 0), "torso": Vector3(4, 0, (-rs * 6.0 * amt) if reach != "" else 0.0),
+		"thigh_l": Vector3(-4, 0, 6), "thigh_r": Vector3(-4, 0, -6),
+		"shin_l": Vector3(-10, 0, 0), "shin_r": Vector3(-10, 0, 0),
+		"foot_l": Vector3(38, 0, 0), "foot_r": Vector3(38, 0, 0),
+	}
+	if knee != "" and knee != drag:
+		var ks := 1.0 if knee == "l" else -1.0
+		d["thigh_" + knee] = Vector3(-4.0 + 38.0 * amt, 0, ks * (6.0 + 34.0 * amt))
+		d["shin_" + knee] = Vector3(-10.0 - 75.0 * amt, 0, 0)
+	if drag != "":
+		d["thigh_" + drag] = Vector3(-2, 0, (1.0 if drag == "l" else -1.0) * 3.0)
+		d["shin_" + drag] = Vector3(-4, 0, 0)
+		d["foot_" + drag] = Vector3(45, 0, 0)
+	return d
+
+func _crawl_ik(hand: Dictionary, z: float, lifted := "") -> Dictionary:
+	var ik := {}
+	for s in ["l", "r"]:
+		var sg := 1.0 if s == "l" else -1.0
+		var h: Vector3 = hand[s]
+		if s == lifted:
+			h = h + Vector3(0, 0.1, 0.12)
+		ik["arm_" + s] = [h, Vector3(sg * 0.7, 0.35, h.z + 0.35), 0.0 if s == lifted else 1.0]
+	return ik
+
+## Authored offsets are for the stock body: scale them to this one's height.
+## Keys 1..n-1 (key 0 is the captured pose, the last stance key is exact).
+## Foot targets keep their height (the ankle height comes from the rig).
+func _scale_keys(n: int) -> void:
+	if absf(sc - 1.0) < 0.001:
+		return
+	for i in range(1, n):
+		var k: Dictionary = keys[i]
+		if k.pose.has("root_pos"):
+			k.pose.root_pos = (k.pose.root_pos as Vector3) * sc
+		for limb in k.ik:
+			var a: Array = k.ik[limb]
+			var t: Vector3 = a[0]
+			a[0] = Vector3(t.x * sc, t.y if limb.begins_with("leg") else t.y * sc, t.z * sc)
 
 func _solve(p: Dictionary, ik: Dictionary, weights: Dictionary = {}) -> void:
 	var x: Dictionary = rig.fk(p)

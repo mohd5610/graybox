@@ -12,6 +12,9 @@ var hit_flash := 0.0
 var hint_time := 20.0
 var flying := false
 var fly_speed := 10.0
+var recording := false           # clip recording: no hints / fly banner
+var weapon := "RIFLE"
+var ai_on := true
 
 const COL := Color(0.93, 0.95, 0.97, 0.92)
 const DIM := Color(0.78, 0.81, 0.85, 0.62)
@@ -60,18 +63,18 @@ func _draw() -> void:
 	draw_string(font, Vector2(vp.x - 400, 40), pop, HORIZONTAL_ALIGNMENT_RIGHT, 376, 17, COL)
 
 	# hints
-	if hint_time > 0.0:
+	if hint_time > 0.0 and not recording:
 		var ha := clampf(hint_time / 1.5, 0.0, 1.0)
 		var lines := [
 			"WASD move   SHIFT sprint   SPACE jump",
-			"LMB fire   RMB aim   R reload",
-			"G spawn a person   X clear everyone   V fly mode   ESC free mouse",
+			"LMB fire   RMB aim   R reload   1 rifle  2 shotgun  3 grenade",
+			"G spawn a person   X clear everyone   T people wander %s   V fly mode   ESC free mouse" % ("on" if ai_on else "off"),
 		]
 		for i in lines.size():
 			draw_string(font, Vector2(24, vp.y - 82 + i * 22), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.85, 0.87, 0.9, 0.7 * ha))
 
 	# fly mode banner
-	if flying:
+	if flying and not recording:
 		var fl := "FLY  %.0f m/s" % fly_speed
 		var fw := font.get_string_size(fl, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
 		draw_rect(Rect2(c.x - fw * 0.5 - 14, c.y + 34, fw + 28, 28), Color(0.03, 0.05, 0.07, 0.62))
@@ -81,9 +84,9 @@ func _draw() -> void:
 
 	# ammo
 	var ammo_col := COL if ammo > 0 else RED
-	var at := "%d / %d" % [ammo, mag_size]
+	var at := "%d / %d" % [ammo, mag_size] if weapon != "GRENADE" else "INF"
 	draw_string(font, Vector2(vp.x - 220, vp.y - 30), at, HORIZONTAL_ALIGNMENT_RIGHT, 196, 30, ammo_col)
-	draw_string(font, Vector2(vp.x - 220, vp.y - 58), "RIFLE", HORIZONTAL_ALIGNMENT_RIGHT, 196, 12, DIM)
+	draw_string(font, Vector2(vp.x - 220, vp.y - 58), weapon, HORIZONTAL_ALIGNMENT_RIGHT, 196, 12, DIM)
 	if reloading:
 		var w := 120.0
 		var rx := vp.x - 144.0 - w * 0.5 - 40.0

@@ -68,6 +68,12 @@ func _ready() -> void:
 	body.add_child(col)
 	for i in N:
 		var p = PERSON.new()
+		# random body sizes (the motion must hold for all of them); bleeding
+		# off: this bench measures falls and get-ups, not blood loss
+		p.configure(randi(), -1.0, -1.0, "normal")
+		p.bleed_mult = 0.0
+		p.floor_acts = false
+		p.traits.kneel = 0.0     # knee catches have their own smoke check
 		add_child(p)
 		p.position = Vector3((i - N * 0.5) * SPACING, 0, 0)
 		p.rotation.y = randf() * TAU
@@ -143,13 +149,18 @@ func _step(i: int, _delta: float) -> void:
 				r.phase = "watch"
 		"watch":
 			var tp := _torso(p)
-			if r.floor_t < 0.0 and tp.y < 0.45:
+			# on the floor: chest down, or the hips down (landed on the knees /
+			# hands / sitting -- also a finished fall)
+			var hips_y: float = p.parts["pelvis"].global_position.y
+			if r.floor_t < 0.0 and (tp.y < 0.45 or (hips_y < 0.4 * float(p.height) and p.state != "idle")):
 				r.floor_t = t - float(r.hit_t)
 				var travel := Vector2(tp.x - r.start.x, tp.z - r.start.z).length()
 				if p.state == "dead":
 					stats.death_travel.append(travel)
 				else:
 					stats.falls.append(r.floor_t)
+					if r.floor_t > 2.0:
+						print("SLOW FALL dummy %d round %d %.2f s h=%.2f b=%.2f pers=%s kind=%s" % [i, r.round, r.floor_t, p.height, p.build, p.personality, p._floor_kind])
 					stats.fall_travel.append(travel)
 			if p.state in ["down", "getup"]:
 				r.was_down = true
@@ -167,7 +178,7 @@ func _step(i: int, _delta: float) -> void:
 					r.phase = "done"
 				return
 			if r.was_down and p.state == "idle" and t - float(r.hit_t) > 1.0:
-				var ok := _torso(p).y > 1.15
+				var ok := _torso(p).y > 1.15 * float(p.height)
 				if ok and r.getup_t0 > 0.0:
 					stats.getups.append(t - float(r.getup_t0))
 				else:
@@ -178,7 +189,7 @@ func _step(i: int, _delta: float) -> void:
 				_next_round(r)
 			elif t - float(r.hit_t) > ROUND_LIMIT:
 				stats.getup_fail += 1
-				print("STUCK dummy %d round %d state %s torso %s" % [i, r.round, p.state, _torso(p)])
+				print("STUCK dummy %d round %d state %s kind %s torso %s" % [i, r.round, p.state, p._floor_kind, _torso(p)])
 				_next_round(r)
 
 func _next_round(r: Dictionary) -> void:
