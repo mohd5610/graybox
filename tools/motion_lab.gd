@@ -22,6 +22,10 @@ const SCENARIOS := {
 	"pelvis": [[[10, "pelvis", 30.0, "front"], [18, "pelvis", 30.0, "front"]], 280],
 	"head_graze": [[[10, "head", 12.0, "front"]], 80],
 	"leg_back": [[[10, "thigh_r", 30.0, "back"], [18, "shin_r", 30.0, "back"]], 720],
+	# commands: [frame, "@walk"/"@run", speed, heading_deg], [frame, "@stop", 0, ""],
+	#           [frame, "@push", m/s, dir]
+	"walk": [[[20, "@walk", 1.35, "0"], [140, "@walk", 1.35, "70"], [230, "@run", 3.0, "70"], [330, "@walk", 1.35, "160"], [400, "@stop", 0.0, ""]], 480],
+	"stumble": [[[20, "@push", 0.55, "back"], [110, "@push", 0.85, "front"], [210, "@push", 0.8, "left"], [320, "@push", 1.3, "back"]], 470],
 	"knock_twice": [[[10, "thigh_l", 30.0, "front"], [18, "shin_l", 30.0, "front"], [560, "thigh_r", 30.0, "back"], [568, "shin_r", 30.0, "back"]], 1100],
 }
 
@@ -120,9 +124,29 @@ func _physics_process(_d: float) -> void:
 		cam.position = cam_target + cam_off
 		cam.look_at(cam_target)
 	for s in plan:
+		if int(s[0]) == frame and is_instance_valid(person) and String(s[1]).begins_with("@"):
+			_command(s)
+			continue
 		if int(s[0]) == frame and is_instance_valid(person) and person.parts.has(s[1]):
 			var d := _dir(s[3])
 			var p: Vector3 = person.parts[s[1]].global_position - d * 0.1
 			person.take_hit(s[1], p, d, float(s[2]))
+	if OS.has_environment("LAB_TRACE") and frame % 4 == 0 and is_instance_valid(person) and person.loco:
+		var lo = person.loco
+		print("T f=%d drop=%.3f spd=%.2f gait=%s swing l=%s r=%s def=%.3f stab=%.2f shift=%s st=%s sstep=%d fd=%.2f" % [frame, lo._drop, lo.speed(), lo.gait, lo.feet.l.swing, lo.feet.r.swing, lo.deficit, lo._stable_t, lo._shift_to, person.state, lo.stumble_steps, (lo.feet.l.p as Vector3).distance_to(lo.feet.r.p)])
 	if frame >= total:
 		get_tree().quit(0)
+
+func _command(s: Array) -> void:
+	var lo = person.loco
+	match String(s[1]):
+		"@walk", "@run":
+			var h := deg_to_rad(float(s[3]))
+			lo.v_des = Vector3(-sin(h), 0, -cos(h)) * float(s[2])
+			lo.yaw_des = h
+			lo.run = 1.0 if s[1] == "@run" else 0.0
+		"@stop":
+			lo.v_des = Vector3.ZERO
+			lo.run = 0.0
+		"@push":
+			lo.push(_dir(s[3]) * float(s[2]))

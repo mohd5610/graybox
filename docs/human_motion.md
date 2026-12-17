@@ -1,4 +1,4 @@
-# Human motion system (v2)
+# Human motion system (v3)
 
 How a GRAYBOX dummy stands, reacts, falls, dies and gets back up. It replaces
 the earlier `reaction_controller.gd` and `active_ragdoll.gd` prototypes.
@@ -15,6 +15,8 @@ The project runs on **Jolt Physics** (`project.godot`:
 | `scripts/body_animator.gd` | Standing animation, built in layers: relaxed stance, breathing and sway, attention toward the shooter, flinch tracks (`dummy_reactions.gd`), impact springs on the struck chain, injury holds (the hand presses the wound, the body guards it, a limp), and leg IK. |
 | `scripts/muscle_driver.gd` | Muscles for the physics phases. PD torques toward a target pose are applied equal and opposite to child and parent, so the muscles shape a fall but never push the body around. Uses realistic per-joint torque limits, a tone value (0 = dead, 1 = tense) and passive joint friction. Poses: `brace_pose` (arms reach toward the floor, chin tucks), `crumple_pose`, `rest_pose`. |
 | `scripts/body_joints.gd` | Anatomical Jolt joints. Knees and elbows are hinges. Wrists and ankles are swing-twist cones. Everything else is a 6DOF joint with its twist along the bone. Also `clamp_rel` / `overshoot`: the nearest allowed rotation, which the bench and the IK use. |
+| `scripts/locomotion.gd` | Standing balance and walking. The body is a linear inverted pendulum over the feet: the capture point says when the ankles are enough and where a recovery step has to land. Gait (walk / run) with heel-strike and toe-off, double support, limp, strength, and per-person cadence, arm swing, posture and stance width. Gives the animator foot targets and a whole-body layer (lean, pelvis turn, arm swing, balance-reflex arms). |
+| `scripts/dummy_ai.gd` | A small brain for a standing person: idle / walk / flee. It only sets the locomotion's wish (velocity, heading, walk or run); steering is a fan of rays against the world plus separation from other people. |
 | `scripts/getup_motion.gd` | Kinematic get-up from where the body lies. Prone: push-up, hands and knees, half kneel, stand. Supine: sit up on the hands, knees up, deep crouch, stand. Hands, knees and feet are planted with IK. Steps arc off the floor, palms turn flat as they reach the floor, and no part is allowed below the floor. |
 
 ## Behaviour
@@ -29,6 +31,45 @@ The project runs on **Jolt Physics** (`project.godot`:
   headshot drops the body in place and it slumps to a random side (there is
   no movie-style launch). A fatal body hit drives the chest back and the
   body folds.
+- **Shot while getting up / kneeling / crawling** the body goes physical from
+  the pose it is in, with that pose's motion, and falls again.
+- **Floor behaviour.** A hurt body on the floor curls toward its worst wound
+  (only once it is really lying down; a curl while kneeling would hold it
+  up). Every 1.8–3.6 s it does something: gets up, tries and fails (weak
+  from blood loss), rolls onto its side or front (a speed-controlled turn
+  about the spine, far knee and arm leading), or crawls on its elbows,
+  dragging a shot leg.
+- **Knee catch.** A leg that gives way can be caught on that knee
+  (`traits.kneel` chance): the knee goes to the floor, the other foot stays
+  planted, and after a moment the person pushes up and stands.
+- **Blood.** Each wound bleeds at a rate by body part and damage, decaying as
+  it clots (tau 25 s limbs, 40 s trunk); stumps bleed hard. Below 80% blood
+  the person is weaker and sways, below 60% drops to a knee, below 47%
+  collapses, at 30% dies (`died` is emitted). Drips leave a trail every
+  0.3–0.55 m while moving; bodies on the floor pool.
+- **Hit push.** A standing hit pushes the balance model along the bullet
+  (more for the trunk than a hand), turns the body by the lever arm of the
+  hit, and dips the knee of a shot leg. Shotgun pellets carry 0.6 of a
+  rifle round's push.
+- **Balance recovery.** Small pushes are taken with the ankles; bigger ones
+  with steps toward the capture point. A sideways shove gets a wide
+  side-step, and a cross-over step in front of the stance leg when a
+  side-step can't reach. Six steps without catching it, or a step far
+  beyond reach at speed, means a fall. The arms react to the direction:
+  forward when falling back, bracing when falling forward, sideways the low
+  arm reaches out and the high arm goes up.
+- **Running trip.** A leg knockdown while running pitches the upper body
+  forward over the leg with the run's momentum.
+- **Blasts.** `blast(center, radius, power)`: falloff (1 − d/r)^1.5. The
+  nearest parts take the damage (wounds, bleeding, possible dismemberment);
+  inside the strong zone the body goes physical and is thrown, at the edge
+  it only staggers.
+- **Variety.** `configure(seed, height, build, personality)` before the
+  person enters the tree: height 0.92–1.08 and build 0.88–1.15 scale the
+  part sizes, joints and masses (mass ∝ height × build²); the get-up keys
+  and gait scale with the height. Personalities (normal, tough, panicky)
+  set the push, knock-down threshold, kneel chance, flee, bleed, get-up
+  speed and pain multipliers.
 - **Severed limbs** fall away. Hitting them no longer staggers the owner.
 - **Colliders.** The head, hands and feet use rounded capsule colliders. Box
   edges made the floor contact flip between corners, which popped the
@@ -37,7 +78,9 @@ The project runs on **Jolt Physics** (`project.godot`:
 ## Tests
 
 ```bash
-godot --headless --path . --fixed-fps 60 -- --smoke                           # gameplay smoke test (35 checks)
+godot --headless --path . --fixed-fps 60 -- --smoke                           # gameplay smoke test
+godot --headless --path . --fixed-fps 60 res://tools/balance_bench.tscn -- 1 push   # pushes of growing size
+godot --headless --path . --fixed-fps 60 res://tools/balance_bench.tscn -- 1 walk   # walk / run / turn / stop
 godot --headless --path . --fixed-fps 60 res://tools/human_motion_bench.tscn -- 1234   # motion bench (seed)
 godot --headless --path . --fixed-fps 60 res://tools/joint_limit_check.tscn   # joint ranges hold
 godot --headless --path . -s res://tools/reaction_bench.gd                    # 540 reaction plans
@@ -66,12 +109,11 @@ Jolt's internal one by up to about 20° at extreme swings
 
 Results on 10 seeds (1234, 7, 99, 5, 42, 2026, 31337, 8, 11, 77):
 
-- All 10 pass.
+- All 10 pass, and runs are reproducible (the same seed gives the same numbers).
 - 0 NaN.
 - 24 of 24 get-ups per seed, each about 3.7 s, mixed prone and supine.
-- Joint stretch is at most about 4 cm, with no frame over 5 cm.
-- 0.02–0.06% of joint-frames are more than 25° past range. These are brief impact transients.
-- Mean time to the floor is about 0.9 s (worst case 1.8 s).
+- Joint stretch is at most about 5 cm (worst seed 0.050 m), with no frame over 5 cm.
+- Mean time to the floor is about 0.65 s (worst case 1.6 s).
 - About 0.5 ms of physics per dummy.
 
 `tools/motion_lab.tscn -- <scenario> <yaw> <frames>` records a scenario for
@@ -98,5 +140,8 @@ pelvis, arm_light, arm_heavy and knock_twice.
   not individually reviewed.
 - Hard impacts can push a joint past its range for a few frames. Jolt
   resolves joints iteratively, so this is soft-constraint behaviour.
-- The get-up is kinematic and does not react to being shot mid-rise beyond
-  the hit itself.
+- The get-up, kneel and crawl are kinematic keyframed motions (with IK
+  contacts), not physically simulated; a hit during them hands the body back
+  to physics.
+- A sideways shove of about 1.2 m/s or more usually ends in a fall after
+  a few steps (forward / back pushes of that size are caught).

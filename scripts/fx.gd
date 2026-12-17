@@ -3,7 +3,7 @@ extends Node
 
 signal slam(pos: Vector3, strength: float)
 
-const MAX_POOLS := 180
+const MAX_POOLS := 420
 const MAX_HOLES := 140
 
 var _blood_mesh: SphereMesh
@@ -249,13 +249,26 @@ func blood_pool(pos: Vector3) -> void:
 		return
 	_add_pool(hit.position, hit.normal)
 
-func _add_pool(hit_pos: Vector3, normal: Vector3) -> void:
+## A drop / small puddle of blood on the floor under `pos` (size in m).
+func blood_drip(pos: Vector3, size := 0.12) -> void:
+	if not is_inside_tree():
+		return
+	var world := get_viewport().world_3d
+	if world == null:
+		return
+	var q := PhysicsRayQueryParameters3D.create(pos + Vector3.UP * 0.05, pos + Vector3.DOWN * 3.0, 1)
+	var hit := world.direct_space_state.intersect_ray(q)
+	if hit.is_empty():
+		return
+	_add_pool(hit.position, hit.normal, size)
+
+func _add_pool(hit_pos: Vector3, normal: Vector3, fixed_size := -1.0) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = _hole_mesh
 	mi.material_override = _pool_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
-	var size := _rng.randf_range(0.45, 1.1)
+	var size := _rng.randf_range(0.45, 1.1) if fixed_size <= 0.0 else fixed_size * _rng.randf_range(0.85, 1.15)
 	mi.global_transform = Transform3D(_surface_basis(normal, _rng.randf_range(0.0, TAU)).scaled(Vector3(size, size, size)), hit_pos + normal * 0.008)
 	_pools.append(mi)
 	if _pools.size() > MAX_POOLS:
@@ -269,6 +282,99 @@ static func _surface_basis(normal: Vector3, angle: float) -> Basis:
 	var y_axis := normal.cross(x_axis).normalized()
 	var b := Basis(x_axis, y_axis, normal)
 	return Basis(normal, angle) * b
+
+# ---------------------------------------------------------------- explosions
+
+## Grenade going off: flash, fireball, smoke and dust, a scorch on the floor,
+## a deep bang and a screen shake (FX.slam).
+func explosion(pos: Vector3, radius := 6.0) -> void:
+	if not is_inside_tree():
+		return
+	# light flash
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.72, 0.4)
+	l.light_energy = 14.0
+	l.omni_range = radius * 2.2
+	l.shadow_enabled = false
+	add_child(l)
+	l.global_position = pos + Vector3.UP * 0.4
+	var tw := create_tween()
+	tw.tween_property(l, "light_energy", 0.0, 0.45).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(l.queue_free)
+	# fireball: a quick expanding, fading sphere
+	var fb := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.5
+	sm.height = 1.0
+	sm.radial_segments = 16
+	sm.rings = 8
+	fb.mesh = sm
+	var fm := StandardMaterial3D.new()
+	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fm.albedo_color = Color(1.0, 0.62, 0.25, 0.9)
+	fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	fb.material_override = fm
+	fb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(fb)
+	fb.global_position = pos + Vector3.UP * 0.25
+	fb.scale = Vector3.ONE * 0.3
+	var tw2 := create_tween().set_parallel(true)
+	tw2.tween_property(fb, "scale", Vector3.ONE * 2.6, 0.28).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	tw2.tween_property(fm, "albedo_color", Color(0.35, 0.3, 0.28, 0.0), 0.32)
+	tw2.chain().tween_callback(fb.queue_free)
+	# smoke and dust
+	var sp := CPUParticles3D.new()
+	sp.one_shot = true
+	sp.emitting = false
+	sp.amount = 40
+	sp.lifetime = 2.4
+	sp.explosiveness = 0.95
+	sp.direction = Vector3.UP
+	sp.spread = 80.0
+	sp.initial_velocity_min = 1.5
+	sp.initial_velocity_max = 6.5
+	sp.gravity = Vector3(0, 0.6, 0)
+	sp.damping_min = 2.5
+	sp.damping_max = 4.0
+	sp.scale_amount_min = 3.0
+	sp.scale_amount_max = 7.0
+	sp.mesh = _dust_mesh
+	sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(sp)
+	sp.global_position = pos + Vector3.UP * 0.2
+	sp.emitting = true
+	get_tree().create_timer(3.0).timeout.connect(sp.queue_free)
+	dust_burst(pos, Vector3.UP, 36, 4.5)
+	# scorch mark
+	var world := get_viewport().world_3d
+	if world != null:
+		var q := PhysicsRayQueryParameters3D.create(pos + Vector3.UP * 0.4, pos + Vector3.DOWN * 2.0, 1)
+		var hit := world.direct_space_state.intersect_ray(q)
+		if not hit.is_empty():
+			var mi := MeshInstance3D.new()
+			mi.mesh = _hole_mesh
+			var scm := StandardMaterial3D.new()
+			scm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			scm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			scm.albedo_texture = _dust_tex_ref()
+			scm.albedo_color = Color(0.03, 0.03, 0.03, 0.85)
+			mi.material_override = scm
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+			var sz := 2.6
+			mi.global_transform = Transform3D(_surface_basis(hit.normal, _rng.randf_range(0.0, TAU)).scaled(Vector3(sz, sz, sz)), hit.position + hit.normal * 0.006)
+			_pools.append(mi)
+	play("shot", 8.0, 0.38)
+	play("thud", 4.0, 0.42)
+	play("shot", 2.0, 0.27)
+	slam.emit(pos, 1.0)
+
+func _dust_tex_ref() -> Texture2D:
+	var m = _dust_mesh.material
+	if m is StandardMaterial3D and (m as StandardMaterial3D).albedo_texture != null:
+		return (m as StandardMaterial3D).albedo_texture
+	return _blood_tex
 
 # ---------------------------------------------------------------- feel
 

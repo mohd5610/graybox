@@ -15,6 +15,7 @@ var spawned_total := 0
 var downed := 0
 var _mats: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
+var ai_on := true               # people wander and flee (T toggles)
 
 func _ready() -> void:
 	_rng.randomize()
@@ -22,6 +23,9 @@ func _ready() -> void:
 	_build_arena()
 	_spawn_player()
 	_build_hud()
+	var args := OS.get_cmdline_user_args()
+	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel"):
+		ai_on = false
 
 	for p in [Vector2(-5.5, 0.5), Vector2(-2.8, -1.5), Vector2(0.0, -0.5), Vector2(2.8, -1.5), Vector2(4.2, 2.8)]:
 		_spawn_person_at(Vector3(p.x, 0.0, p.y))
@@ -35,6 +39,10 @@ func _ready() -> void:
 	elif OS.get_cmdline_user_args().has("--showcase"):
 		var show: Node = load("res://tools/showcase.gd").new()
 		add_child(show)
+	elif OS.get_cmdline_user_args().has("--reel"):
+		var reel: Node = load("res://tools/reel.gd").new()
+		hud.recording = true
+		add_child(reel)
 
 # ---------------------------------------------------------------- world
 
@@ -150,9 +158,11 @@ func _process(_delta: float) -> void:
 	if hud == null or player == null:
 		return
 	hud.ammo = player.ammo
-	hud.mag_size = player.MAG_SIZE
+	hud.mag_size = player.mag_size
+	hud.weapon = player.WEAPONS[player.weapon]
+	hud.ai_on = ai_on
 	hud.reloading = player.reloading
-	hud.reload_frac = player.reload_t / player.RELOAD_TIME if player.reloading else 0.0
+	hud.reload_frac = player.reload_t / (player.RELOAD_TIME if player.weapon == 0 else player.SG_RELOAD) if player.reloading else 0.0
 	hud.alive = spawned_total - downed
 	hud.down = downed
 	hud.spread = player.spread
@@ -165,6 +175,9 @@ func _spawn_person_at(pos: Vector3) -> Node3D:
 	if player == null:
 		return null
 	var person: Node3D = PersonScript.new()
+	# everyone is a little different: height, build, temperament
+	person.configure(_rng.randi())
+	person.ai_enabled = ai_on
 	add_child(person)
 	person.position = pos
 	var d: Vector3 = player.global_position - pos
@@ -208,6 +221,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				spawn_in_front()
 			KEY_X:
 				clear_people()
+			KEY_T:
+				ai_on = not ai_on
+				for p in people:
+					if is_instance_valid(p):
+						p.set_ai(ai_on)
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and DisplayServer.get_name() != "headless":
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED

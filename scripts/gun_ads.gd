@@ -39,10 +39,10 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if player == null or not is_instance_valid(player) or not player.camera or not player.gun_root:
 		return
-	var aiming: bool = enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim") and not player.reloading
+	var aiming: bool = enabled and int(player.weapon) != 2 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim") and not player.reloading
 	blend = move_toward(blend, 1.0 if aiming else 0.0, delta * aim_speed)
 	var t := blend * blend * (3.0 - 2.0 * blend)
 	player.camera.fov = lerpf(base_fov, aim_fov, t)
-	player.gun_root.position += sight_offset * t
+	player.gun_root.position += player.sight_offset * t
 	player.gun_root.rotation.y = lerpf(deg_to_rad(-1.5), 0.0, t)
 	player.aim_spread_scale = lerpf(1.0, aimed_spread_multiplier, t)

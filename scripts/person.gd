@@ -27,6 +27,7 @@ const Joints := preload("res://scripts/body_joints.gd")
 const Animator := preload("res://scripts/body_animator.gd")
 const Muscles := preload("res://scripts/muscle_driver.gd")
 const Getup := preload("res://scripts/getup_motion.gd")
+const Locomotion := preload("res://scripts/locomotion.gd")
 
 const SKIN_COLOR := Color(0.5, 0.51, 0.54)
 const SKIN_DARK := Color(0.36, 0.37, 0.4)
@@ -81,6 +82,8 @@ var anim                            # BodyAnimator
 var rig                             # BodyRig
 var muscles                         # MuscleDriver
 var getup                           # GetupMotion
+var loco                            # Locomotion (balance, stepping, walking)
+var _loco_xf = null                 # node transform last written by the locomotion
 
 var _skin_mat: StandardMaterial3D
 var _recent_dmg := 0.0              # torso
@@ -99,7 +102,70 @@ var _death_kind := ""               # "head" | "body"
 var _temp_exceptions: Array = []    # [a, b] part-name pairs overlapping when going physical
 var _temp_check := 0.0
 
+# --- who this person is (configure() before add_child; defaults = the stock dummy)
+var height := 1.0                   # 0.92 .. 1.08 of the model
+var build := 1.0                    # 0.88 (light) .. 1.15 (heavy): width, depth and mass
+var personality := "normal"         # normal | tough | panicky
+var traits := {"push": 1.0, "knock": 1.0, "kneel": 0.6, "flee": 1.0, "bleed": 1.0, "getup": 1.0, "pain": 1.0}
+var rng := RandomNumberGenerator.new()
+var ai_enabled := false             # wander / flee brain (DummyAI)
+var ai                              # DummyAI or null
+var bleed_mult := 1.0               # 0 = wounds don't bleed out (motion benches)
+var floor_acts := true              # false = on the floor always just get up (motion benches)
+
+# --- blood
+const BLEED_RATE := {"torso": 0.010, "pelvis": 0.009, "head": 0.006, "thigh": 0.008, "shin": 0.004,
+	"foot": 0.002, "upperarm": 0.004, "forearm": 0.003, "hand": 0.002}
+const BLOOD_WEAK := 0.8             # below: weaker, sways, slower
+const BLOOD_KNEEL := 0.6            # below: can't stay standing / get-ups fail
+const BLOOD_COLLAPSE := 0.45        # below: can't hold even a kneel
+const BLOOD_DEATH := 0.3            # below: dead
+var blood := 1.0                    # fraction of blood volume left
+var _bleeds: Array = []             # [{part, local, rate, tau}]
+var _drip_t := 0.0
+var _trail_d := 0.0
+var _trail_last := Vector3.ZERO
+var _sway_t := 0.6
+
+# --- kinematic floor motions (getup / kneel / crawl) and floor behaviour
+var _floor_kind := ""               # "getup" | "kneel" | "kneel_hold" | "crawl" while state == "getup"
+var _kneel_side := "l"
+var _getup_fail_at := -1.0          # a get-up attempt that gives out at this time (weak)
+var _getup_tries := 0
+var _floor_t := 0.0                 # extra wait before the first floor action
+var _writhe_in := 0.0               # 0..1 fade of the writhing pose (only when lying)
+var _roll_t := 0.0                  # > 0 while rolling over on the floor
+var _roll_sgn := 1.0                # +1 rolls onto the right side (left side lifts)
+var _roll_goal := "side"            # "side" | "front"
+var _floor_next := -1.0             # _phys_t of the next floor action (-1 = first not done)
+var _writhe_side := 1.0
+var _kneel_cd := 0.0
+var _hit_impulse := 1.0
+var _kneel_t := 0.0                 # time spent kneeling (blood loss)
+var _blood_kneeled := false
+
 func _init() -> void:
+	rng.seed = randi()
+	_build_defs()
+
+## Give this person a body and a temperament. Call before add_child().
+## h / b < 0 pick at random from the seed; pers "" picks at random.
+func configure(seed_: int, h := -1.0, b := -1.0, pers := "") -> void:
+	rng.seed = seed_
+	height = h if h > 0.0 else rng.randf_range(0.92, 1.08)
+	build = b if b > 0.0 else rng.randf_range(0.88, 1.15)
+	if pers == "":
+		pers = ["normal", "normal", "tough", "panicky"][rng.randi() % 4]
+	personality = pers
+	match personality:
+		"tough":
+			traits = {"push": 0.75, "knock": 1.3, "kneel": 0.85, "flee": 0.45, "bleed": 0.85, "getup": 0.75, "pain": 0.7}
+		"panicky":
+			traits = {"push": 1.2, "knock": 0.85, "kneel": 0.35, "flee": 1.8, "bleed": 1.0, "getup": 1.25, "pain": 1.35}
+		_:
+			traits = {"push": 1.0, "knock": 1.0, "kneel": 0.6, "flee": 1.0, "bleed": 1.0, "getup": 1.0, "pain": 1.0}
+	# heavier people are harder to shove
+	traits.push = float(traits.push) / clampf(build, 0.8, 1.3)
 	_build_defs()
 
 func _build_defs() -> void:
@@ -129,27 +195,30 @@ func _build_defs() -> void:
 		var base: String = pname.get_slice("_", 0)
 		var t: Dictionary = PART_TEMPLATE[base]
 		var pj: Dictionary = parts_json[pname]
-		var size := Vector3(pj.size[0], pj.size[1], pj.size[2])
+		var sc := Vector3(build, height, build)
+		var size := Vector3(pj.size[0], pj.size[1], pj.size[2]) * sc
 		var parent: String = t.parent
 		if parent in ["upperarm", "forearm", "thigh", "shin"]:
 			parent = parent + "_" + pname.get_slice("_", 1)
 		var def := {
-			"hp": t.hp, "mass": t.mass, "vital": t.vital,
+			"hp": t.hp, "mass": float(t.mass) * height * build * build, "vital": t.vital,
 			"shape": t.shape, "parent": parent, "size": size,
-			"pos": Vector3(pj.pos[0], pj.pos[1], pj.pos[2]),
+			"pos": Vector3(pj.pos[0], pj.pos[1], pj.pos[2]) * sc,
 		}
 		if t.shape == "capsule":
 			var r := minf(size.x, size.z) * 0.46
 			def["radius"] = r
 			def["height"] = maxf(size.y * 0.96, r * 2.0 + 0.01)
 		var pv: Array = joints_json.get(pname, [0.0, 0.0, 0.0])
-		def["pivot"] = Vector3.ZERO if pname == "pelvis" else Vector3(pv[0], pv[1], pv[2])
+		def["pivot"] = Vector3.ZERO if pname == "pelvis" else Vector3(pv[0], pv[1], pv[2]) * sc
 		d[pname] = def
 	part_defs = d
 
 func _ready() -> void:
+	add_to_group("people")
 	_skin_mat = StandardMaterial3D.new()
-	_skin_mat.albedo_color = SKIN_COLOR
+	var shade := rng.randf_range(-0.07, 0.07)
+	_skin_mat.albedo_color = Color(SKIN_COLOR.r + shade, SKIN_COLOR.g + shade, SKIN_COLOR.b + shade * 0.8)
 	_skin_mat.roughness = 0.62
 	_skin_mat.metallic_specular = 0.35
 	if _wound_mat == null:
@@ -196,6 +265,12 @@ func _ready() -> void:
 	anim.missing = {}
 	muscles = Muscles.new(rig, parts, part_detached, part_defs)
 	getup = Getup.new(rig)
+	getup.sc = height
+	loco = Locomotion.new(rig, height)
+	# everyone stands and walks a little differently
+	loco.vary(rng)
+	if ai_enabled:
+		_enable_ai()
 	# start in the animated stance right away (no pop on the first frame)
 	_apply_pose(anim.update(0.0), true)
 
@@ -236,6 +311,8 @@ func _make_part(pname: String, def: Dictionary) -> RigidBody3D:
 		bm.size = def.size
 		mi.mesh = bm
 	mi.material_override = _skin_mat
+	if _part_meshes.has(pname):
+		mi.scale = Vector3(build, height, build)
 	body.add_child(mi)
 
 	# collision: slightly smaller than the visual mesh
@@ -307,8 +384,9 @@ func _apply_pose(xf: Dictionary, snap := false) -> void:
 		if part_detached.get(n, true) or not parts.has(n):
 			continue
 		var b: RigidBody3D = parts[n]
-		b.global_transform = gt * (xf[n] as Transform3D)
-		_cur_xf[n] = xf[n]
+		var g := gt * (xf[n] as Transform3D)
+		b.global_transform = g
+		_cur_xf[n] = g
 	if snap:
 		_prev_xf = _cur_xf.duplicate()
 
@@ -317,16 +395,15 @@ func _anim_velocity(n: String) -> Array:
 	if not _prev_xf.has(n) or not _cur_xf.has(n):
 		return [Vector3.ZERO, Vector3.ZERO]
 	var inv_dt := float(Engine.physics_ticks_per_second)
-	var gb := global_transform.basis
 	var a: Transform3D = _prev_xf[n]
 	var c: Transform3D = _cur_xf[n]
-	var lv: Vector3 = gb * (c.origin - a.origin) * inv_dt
+	var lv: Vector3 = (c.origin - a.origin) * inv_dt
 	var av := Vector3.ZERO
 	var dq := (c.basis.orthonormalized() * a.basis.orthonormalized().inverse()).get_rotation_quaternion()
 	if dq.w < 0.0:
 		dq = -dq
 	if dq.get_angle() > 0.0001:
-		av = gb * (dq.get_axis() * dq.get_angle() * inv_dt)
+		av = dq.get_axis() * dq.get_angle() * inv_dt
 	return [lv, av]
 
 func _camera_local():
@@ -347,18 +424,56 @@ func _physics_process(delta: float) -> void:
 	for s in _leg_dmg:
 		_leg_dmg[s] = maxf(0.0, _leg_dmg[s] - delta * RECENT_DECAY * 0.6)
 	_impact_cd = maxf(0.0, _impact_cd - delta)
+	_kneel_cd = maxf(0.0, _kneel_cd - delta)
+	_bleed_tick(delta)
 	match state:
 		"idle", "stagger":
-			anim.look_target = _camera_local()
-			_apply_pose(anim.update(delta))
+			_standing_tick(delta)
 			if state == "stagger" and not anim.busy():
 				state = "idle"
 		"getup":
 			_apply_pose(getup.update(delta))
-			if getup.done:
-				_finish_getup()
+			_floor_motion_tick(delta)
 		"down", "dead":
 			_physics_phase(delta)
+
+## Standing / walking: balance and feet first, then the animation layers.
+func _standing_tick(delta: float) -> void:
+	# (re)plant the feet when the node was placed from outside (spawn, teleport)
+	if _loco_xf == null or not (global_transform as Transform3D).is_equal_approx(_loco_xf):
+		loco.reset(global_transform)
+	_body_condition(delta)
+	if ai != null:
+		ai.tick(delta)
+	if state != "idle" and state != "stagger":
+		return      # the condition sent the body down / to its knees
+	loco.update(delta)
+	var nx: Transform3D = loco.node_xform()
+	global_transform = nx
+	_loco_xf = nx
+	anim.foot_targets = loco.foot_targets(nx)
+	anim.loco_layer = loco.body_layer()
+	anim.walking = loco.gait
+	anim.look_target = _camera_local()
+	_apply_pose(anim.update(delta))
+	if loco.fall_request and not ragdoll and not dead:
+		_stumble_fall()
+
+## Plant the locomotion at the node's current transform (stance feet).
+func _sync_loco() -> void:
+	loco.reset(global_transform)
+	_loco_xf = global_transform
+	anim.foot_targets = loco.foot_targets(global_transform)
+	anim.loco_layer = {}
+
+## The feet could not catch the body: it goes down the way it was going.
+func _stumble_fall() -> void:
+	loco.fall_request = false
+	state = "down"
+	anim.reset_motion()
+	_buckle = ""
+	_go_physical()
+	_nudge_upper(loco.fall_dir, 0.5, Vector3.ZERO)
 
 func _physics_phase(delta: float) -> void:
 	_phys_t += delta
@@ -395,14 +510,23 @@ func _physics_phase(delta: float) -> void:
 		if _buckle != "":
 			for n in ["thigh_", "shin_", "foot_"]:
 				tones[n + _buckle] = 0.03
+	elif _roll_t > 0.0:
+		target = _roll_tick(delta)
+		tone = 0.32
 	else:
-		target = Muscles.rest_pose()
-		tone = 0.12
+		target = _floor_pose(delta)
+		tone = _floor_tone()
 	muscles.drive(target, tones, tone)
-	if not can_get_up:
-		return
-	if (_phys_t > DOWN_GETUP_DELAY and _rest_t > 0.45) or _phys_t > DOWN_FORCE_GETUP:
-		_start_getup()
+	var act := false
+	if _floor_next < 0.0:
+		var wait := DOWN_GETUP_DELAY * float(traits.getup) + _floor_t
+		act = (_phys_t > wait and _rest_t > 0.45) or _phys_t > DOWN_FORCE_GETUP + _floor_t
+	else:
+		# later tries: after the pause, once still (or a little later anyway,
+		# a writhing body never quite comes to rest)
+		act = _phys_t > _floor_next and (_rest_t > 0.3 or _phys_t > _floor_next + 1.2)
+	if act and _roll_t <= 0.0:
+		_floor_action()
 
 func _fall_dir_pelvis() -> Vector3:
 	var v := Vector3.ZERO
@@ -494,9 +618,12 @@ func play_reaction(id: String) -> bool:
 	_stagger(part, hit_world, dir_world, float(dmg_by.get(intensity, 8.0)), plan)
 	return true
 
-func take_hit(part_name: String, world_pos: Vector3, dir: Vector3, damage: float) -> void:
+## impulse scales the push of the round (a shotgun pellet carries less than
+## a rifle bullet, a blast fragment more).
+func take_hit(part_name: String, world_pos: Vector3, dir: Vector3, damage: float, impulse := 1.0) -> void:
 	if not parts.has(part_name):
 		return
+	_hit_impulse = impulse
 	var mult := 1.0
 	match part_name:
 		"head": mult = 2.2
@@ -512,6 +639,10 @@ func _hurt(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 	FX.blood_pool(world_pos)
 	FX.play("squelch", randf_range(-8.0, -4.0), randf_range(0.85, 1.2))
 	_add_wound(body, world_pos, dir)
+	if not part_detached[pname]:
+		_add_bleed(pname, world_pos, dmg)
+	if ai != null and not dead:
+		ai.on_hit(dir, dmg)
 
 	# a severed piece is just meat now: it bleeds and gets knocked around,
 	# but the person it came off doesn't feel it
@@ -538,14 +669,17 @@ func _hurt(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 func _bullet_push(body: RigidBody3D, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 	if body.freeze:
 		return
-	var j := BULLET_IMPULSE * clampf(sqrt(maxf(dmg, 1.0) / 30.0), 0.5, 1.6)
+	var j := BULLET_IMPULSE * clampf(sqrt(maxf(dmg, 1.0) / 30.0), 0.5, 1.6) * _hit_impulse
 	body.apply_impulse(dir.normalized() * j, world_pos - body.global_position)
 
 func _react(pname: String, world_pos: Vector3, dir: Vector3, dmg: float, destroyed_now: bool) -> void:
 	if state == "getup":
+		# shot while getting up / kneeling / crawling: knocked back down from
+		# the pose it is in right now, with that pose's motion
 		_knockdown(pname, world_pos, dir, dmg)
 		return
 	var base := pname.get_slice("_", 0)
+	dmg /= float(traits.knock)
 	var knock := false
 	if destroyed_now:
 		# lost a shin/foot -> can't stand any more; lost an arm -> the shock
@@ -578,6 +712,17 @@ func _react(pname: String, world_pos: Vector3, dir: Vector3, dmg: float, destroy
 				knock = _leg_dmg[s] >= LEG_KNOCK_ACCUM or hits.size() >= LEG_KNOCK_HITS
 			"head":
 				knock = dmg >= 25.0
+	if knock and base in ["thigh", "shin", "foot"]:
+		var s2 := pname.get_slice("_", 1)
+		if loco.gait and loco.speed() > 1.6:
+			# running when the leg is shot: the foot can't take the next
+			# stride and the body pitches forward over it
+			_knockdown(pname, world_pos, dir, dmg, true)
+			return
+		if not destroyed_now and _can_kneel(s2) and rng.randf() < float(traits.kneel):
+			_register_injury(pname, world_pos, dir, dmg)
+			_start_kneel(s2, rng.randf_range(0.9, 1.6) * float(traits.getup), 0.42, "kneel")
+			return
 	if knock:
 		_knockdown(pname, world_pos, dir, dmg)
 	else:
@@ -607,6 +752,7 @@ func _stagger(pname: String, world_pos: Vector3, dir: Vector3, dmg: float, force
 		plan = Reactions.build_plan(pname, intensity, direction, _choose_reaction_style(pname, intensity))
 	anim.hit(pname, local_hit, local_dir, dmg, plan)
 	_register_injury(pname, world_pos, dir, dmg)
+	_hit_push(pname, world_pos, dir, dmg)
 
 func _register_injury(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
 	var base := pname.get_slice("_", 0)
@@ -654,6 +800,10 @@ func _go_physical() -> void:
 	ragdoll = true
 	_phys_t = 0.0
 	_rest_t = 0.0
+	_floor_t = 0.0
+	_floor_next = -1.0
+	_roll_t = 0.0
+	_writhe_in = 0.0
 	for n in parts:
 		if part_detached[n]:
 			continue
@@ -730,15 +880,23 @@ func _clear_temp_exceptions() -> void:
 
 # ---------------------------------------------------------------- knockdown
 
-func _knockdown(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
+func _knockdown(pname: String, world_pos: Vector3, dir: Vector3, dmg: float, trip := false) -> void:
+	_leave_floor_motion()
 	if ragdoll or dead:
 		return
+	var run_v: Vector3 = loco.com_v if (state == "idle" or state == "stagger") else Vector3.ZERO
 	state = "down"
 	anim.reset_motion()
 	var base := pname.get_slice("_", 0)
 	_buckle = pname.get_slice("_", 1) if base in ["thigh", "shin", "foot"] else ""
 	_go_physical()
 	var d := dir.normalized() if dir.length() > 0.01 else -global_transform.basis.z
+	if trip and run_v.length() > 0.5:
+		# momentum carries the upper body on over the leg that gave out
+		_nudge_upper(run_v.normalized(), 1.0 + run_v.length() * 0.25, Vector3(0.0, 0.4, 0.0))
+		if parts.has("shin_" + _buckle) and not part_detached["shin_" + _buckle]:
+			var shb: RigidBody3D = parts["shin_" + _buckle]
+			shb.linear_velocity -= run_v * 0.5
 	if parts.has(pname) and not part_detached[pname]:
 		_bullet_push(parts[pname], world_pos, d, dmg)
 	match base:
@@ -749,7 +907,12 @@ func _knockdown(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> 
 				var sh: RigidBody3D = parts[shin_name]
 				sh.angular_velocity += sh.global_transform.basis.x * -4.5
 				sh.linear_velocity += d * 0.6
-			_nudge_upper(d, 0.25, Vector3.ZERO)
+			# and the body goes over toward the leg that gave out (it can't
+			# just sink straight down into a sit when already dipping on it)
+			var side_v: Vector3 = global_transform.basis.x * (1.0 if _buckle == "l" else -1.0)
+			var fall_d := (d + side_v * 0.7)
+			fall_d.y = 0.0
+			_nudge_upper(fall_d.normalized() if fall_d.length() > 0.01 else d, 0.42, Vector3.ZERO)
 		"torso":
 			# winded and staggered: the chest is driven back, the legs go soft
 			_nudge_upper(d, 0.9, Vector3.ZERO)
@@ -774,13 +937,20 @@ func _nudge_upper(d: Vector3, speed: float, extra: Vector3) -> void:
 
 # ---------------------------------------------------------------- get up
 
-func _start_getup() -> void:
-	if dead or not ragdoll or not can_get_up:
+## mode: "getup" (stand up), "fail" (try, but give out part way: too weak),
+## "crawl" (prone: drag the body forward on the elbows a few times).
+func _start_getup(mode := "getup") -> void:
+	if dead or not ragdoll:
 		return
-	for leg in ["thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r", "pelvis", "torso"]:
-		if part_detached.get(leg, true):
-			can_get_up = false
+	if mode != "crawl":
+		if not can_get_up:
 			return
+		for leg in ["thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r", "pelvis", "torso"]:
+			if part_detached.get(leg, true):
+				can_get_up = false
+				return
+	elif part_detached.get("torso", true) or part_detached.get("pelvis", true):
+		return
 	var pel: RigidBody3D = parts["pelvis"]
 	var torso: RigidBody3D = parts["torso"]
 	var front: Vector3 = -torso.global_transform.basis.z
@@ -795,10 +965,14 @@ func _start_getup() -> void:
 	if axis.length() < 0.01:
 		axis = -global_transform.basis.z
 	axis = axis.normalized()
+	if mode == "crawl" and not prone:
+		return
 	var fwd := axis if prone else -axis
 	var hip_center: Vector3 = (parts["thigh_l"].global_transform * (part_defs["thigh_l"].pivot - part_defs["thigh_l"].pos) \
 		+ parts["thigh_r"].global_transform * (part_defs["thigh_r"].pivot - part_defs["thigh_r"].pos)) * 0.5
-	var ahead: float = getup.PRONE_STAND_AHEAD if prone else getup.SUPINE_STAND_AHEAD
+	var ahead: float = (getup.PRONE_STAND_AHEAD if prone else getup.SUPINE_STAND_AHEAD) * height
+	if mode == "crawl":
+		ahead = 0.0
 	var origin := Vector3(hip_center.x, global_position.y, hip_center.z) + fwd * ahead
 	# move this node to the spot where the body will stand (parts stay put)
 	var saved := {}
@@ -820,7 +994,17 @@ func _start_getup() -> void:
 	for n in parts:
 		if part_detached[n]:
 			miss[n] = true
-	getup.start(captured, prone, anim.stance, miss)
+	_getup_fail_at = -1.0
+	if mode == "crawl":
+		getup.start_crawl(captured, rng.randi_range(2, 3), miss, _drag_leg())
+		_floor_kind = "crawl"
+	else:
+		getup.start(captured, prone, anim.stance, miss)
+		_floor_kind = "getup"
+		_getup_tries += 1
+		if mode == "fail":
+			# the arms / legs give out part way up
+			_getup_fail_at = getup.duration * rng.randf_range(0.38, 0.6)
 	state = "getup"
 	_prev_xf = {}
 	_cur_xf = {}
@@ -828,12 +1012,485 @@ func _start_getup() -> void:
 func _finish_getup() -> void:
 	ragdoll = false
 	state = "idle"
+	_floor_kind = ""
+	_getup_fail_at = -1.0
+	_getup_tries = 0
+	_kneel_cd = 2.5
 	anim.reset_motion()
 	anim.missing = {}
 	for n in parts:
 		if part_detached[n]:
 			anim.missing[n] = true
+	# the feet are where the get-up put them: plant them there
+	_sync_loco()
 	_apply_pose(anim.update(0.0))
+
+# ---------------------------------------------------------------- kinematic floor motions
+
+## Kneels, get-ups and crawls run as keyed motions with the parts frozen.
+func _floor_motion_tick(delta: float) -> void:
+	if _getup_fail_at > 0.0 and getup.time >= _getup_fail_at:
+		# too weak: the arms / the legs give out part way up
+		_give_out(0.12)
+		return
+	if _floor_kind == "kneel_hold":
+		_kneel_t += delta
+		if blood < BLOOD_COLLAPSE:
+			_give_out(0.35)
+			return
+		# the bleeding has slowed: gather up and stand again (weak)
+		if _kneel_t > 5.0 * float(traits.getup) and _bleed_rate() < 0.0025 and blood > BLOOD_COLLAPSE + 0.06:
+			_start_kneel(_kneel_side, 0.2, 0.15, "kneel")
+		return
+	if getup.done:
+		if _floor_kind == "crawl":
+			_give_out(0.0)
+		else:
+			_finish_getup()
+
+## Interrupt a kneel / get-up / crawl: the parts stay frozen at the current
+## pose, so _go_physical() takes over from it (with its motion).
+func _leave_floor_motion() -> void:
+	if state == "getup":
+		ragdoll = false
+		_floor_kind = ""
+		_getup_fail_at = -1.0
+
+## Strength gives out: go down from whatever is happening right now.
+func _give_out(nudge: float) -> void:
+	if dead:
+		return
+	var fwd := -global_transform.basis.z
+	_leave_floor_motion()
+	if ragdoll:
+		return
+	state = "down"
+	anim.reset_motion()
+	_buckle = ""
+	_go_physical()
+	if nudge > 0.0:
+		_nudge_upper(fwd, nudge, Vector3.ZERO)
+	_floor_t = rng.randf_range(0.5, 2.0)
+
+func _can_kneel(s: String, weak := false) -> bool:
+	if ragdoll or dead or not (state == "idle" or state == "stagger"):
+		return false
+	if not weak and _kneel_cd > 0.0:
+		return false
+	var o := "r" if s == "l" else "l"
+	for n in ["thigh_", "shin_", "foot_"]:
+		if part_detached.get(n + o, true) or part_detached.get(n + s, true):
+			return false
+	if part_detached.get("torso", true) or part_detached.get("pelvis", true):
+		return false
+	if not weak and float((anim.injuries.get("leg_" + o, {}) as Dictionary).get("sev", 0.0)) > 0.5:
+		return false
+	return blood >= BLOOD_COLLAPSE and loco.speed() < 1.6
+
+## Drop to one knee (leg `s` gives way). kind "kneel": stand again after
+## `hold` s; "kneel_hold": stay down (blood loss) until it passes or collapses.
+func _start_kneel(s: String, hold: float, drop_t: float, kind: String) -> void:
+	_kneel_side = s
+	var miss := {}
+	for n in parts:
+		if part_detached[n]:
+			miss[n] = true
+	var captured: Dictionary = rig.capture(_local_xforms())
+	anim.reset_motion()
+	getup.start_kneel(captured, s, anim.stance, miss, -1.0 if kind == "kneel_hold" else hold, drop_t)
+	state = "getup"
+	_floor_kind = kind
+	_kneel_t = 0.0
+	_getup_fail_at = -1.0
+	if drop_t > 0.3:
+		FX.play("thud", -14.0, 1.15)
+
+## The leg to drag when crawling: the worse injured (or a missing) one.
+func _drag_leg() -> String:
+	var best := ""
+	var bs := 0.3
+	for s in ["l", "r"]:
+		var sev := float((anim.injuries.get("leg_" + s, {}) as Dictionary).get("sev", 0.0))
+		if part_detached.get("shin_" + s, true) or part_detached.get("foot_" + s, true):
+			sev = 2.0
+		if sev > bs:
+			bs = sev
+			best = s
+	return best
+
+func _is_prone() -> bool:
+	if part_detached.get("torso", true):
+		return false
+	return (-(parts["torso"] as RigidBody3D).global_transform.basis.z).y < 0.0
+
+# ---------------------------------------------------------------- condition while standing
+
+## Wounds make a leg weak (limp); blood loss makes the whole body weak, then
+## unsteady, then it can't stay on its feet.
+func _body_condition(delta: float) -> void:
+	for s in ["l", "r"]:
+		var inj: Dictionary = anim.injuries.get("leg_" + s, {})
+		var lim := float(inj.get("sev", 0.0)) * clampf(float(inj.get("remaining", 0.0)) / 2.0, 0.0, 1.0)
+		loco.limp[s] = clampf(lim * float(traits.pain), 0.0, 1.0)
+	loco.strength = clampf(remap(blood, BLOOD_DEATH, 0.85, 0.35, 1.0), 0.35, 1.0)
+	if blood >= BLOOD_WEAK:
+		return
+	# light-headed: the body sways and has to catch itself
+	_sway_t -= delta
+	if _sway_t <= 0.0:
+		var a := rng.randf() * TAU
+		var m := (BLOOD_WEAK - blood) * 0.9 * rng.randf_range(0.5, 1.0)
+		loco.push(Vector3(sin(a), 0.0, cos(a)) * m)
+		_sway_t = rng.randf_range(0.7, 1.6) * clampf(blood / BLOOD_WEAK, 0.5, 1.0)
+	if blood < BLOOD_COLLAPSE + 0.02:
+		_give_out(0.25)
+	elif blood < BLOOD_KNEEL and not _blood_kneeled:
+		var s2 := "l" if float(loco.limp.l) >= float(loco.limp.r) else "r"
+		if _can_kneel(s2, true):
+			_blood_kneeled = true
+			_start_kneel(s2, -1.0, 0.75, "kneel_hold")
+
+## A round moves the body: the centre of mass is shoved along the shot,
+## off-centre hits turn it, a leg hit makes the knee dip.
+const PUSH_MAG := {"torso": 0.25, "pelvis": 0.3, "head": 0.15, "upperarm": 0.08, "forearm": 0.06,
+	"hand": 0.04, "thigh": 0.12, "shin": 0.1, "foot": 0.08}
+func _hit_push(pname: String, world_pos: Vector3, dir: Vector3, dmg: float) -> void:
+	if ragdoll or dead:
+		return
+	var base := pname.get_slice("_", 0)
+	var k := clampf(dmg / 30.0, 0.2, 2.0) * _hit_impulse
+	var dh := Vector3(dir.x, 0.0, dir.z)
+	if dh.length() < 0.01:
+		return
+	dh = dh.normalized()
+	var dv: Vector3 = dh * float(PUSH_MAG.get(base, 0.06)) * k * float(traits.push)
+	loco.push(dv)
+	var c: Vector3 = global_transform * Vector3(rig.hip_center.x, 0.0, rig.hip_center.z)
+	var r := world_pos - c
+	r.y = 0.0
+	loco.spin(clampf(r.cross(dv).y * 12.0, -2.5, 2.5))
+	if base in ["thigh", "shin", "foot"]:
+		loco.buckle(pname.get_slice("_", 1), 0.3 * k)
+
+# ---------------------------------------------------------------- blood
+
+func _add_bleed(pname: String, world_pos: Vector3, dmg: float) -> void:
+	var base := pname.get_slice("_", 0)
+	var body: RigidBody3D = parts[pname]
+	var rate := float(BLEED_RATE.get(base, 0.003)) * clampf(dmg / 30.0, 0.3, 2.0) * float(traits.bleed) * bleed_mult
+	_bleeds.append({"part": pname, "local": body.to_local(world_pos), "rate": rate,
+		"tau": 40.0 if base in ["torso", "pelvis"] else 25.0})
+
+func _bleed_rate() -> float:
+	var t := 0.0
+	for b in _bleeds:
+		t += float(b.rate)
+	return t
+
+func _pick_bleed() -> Dictionary:
+	var tot := _bleed_rate()
+	var x := rng.randf() * tot
+	for b in _bleeds:
+		x -= float(b.rate)
+		if x <= 0.0:
+			return b
+	return _bleeds[_bleeds.size() - 1]
+
+func _bleed_tick(delta: float) -> void:
+	if _bleeds.is_empty():
+		return
+	var total := 0.0
+	for i in range(_bleeds.size() - 1, -1, -1):
+		var b: Dictionary = _bleeds[i]
+		if part_detached.get(b.part, true):
+			_bleeds.remove_at(i)
+			continue
+		# wounds clot; a dead heart stops pumping and they just ooze out
+		b.rate = float(b.rate) * exp(-delta / float(b.tau))
+		if dead:
+			b.rate = float(b.rate) * exp(-delta / 8.0)
+		if float(b.rate) < 0.00025:
+			_bleeds.remove_at(i)
+			continue
+		total += float(b.rate)
+	if _bleeds.is_empty():
+		return
+	if not dead:
+		blood = maxf(0.0, blood - total * delta)
+		if blood < BLOOD_DEATH:
+			_bleed_out()
+			return
+	if not is_inside_tree():
+		return
+	var src := _pick_bleed()
+	var wb: RigidBody3D = parts[src.part]
+	var wpos: Vector3 = wb.global_transform * (src.local as Vector3)
+	_drip_t -= delta
+	if _drip_t <= 0.0 and total > 0.0006:
+		FX.blood_burst(wpos, Vector3.DOWN, rng.randi_range(1, 2 + int(total * 300.0)), 0.14, 22.0)
+		_drip_t = clampf(0.006 / total, 0.1, 1.2) * rng.randf_range(0.7, 1.3)
+		if ragdoll and total > 0.0015:
+			# lying still: it pools under the wound
+			FX.blood_drip(wpos, rng.randf_range(0.2, 0.42) * clampf(total / 0.006, 0.6, 1.5))
+	# a trail of drops where the body moves
+	var hp := (parts["pelvis"] as RigidBody3D).global_position
+	hp.y = 0.0
+	if _trail_last == Vector3.ZERO:
+		_trail_last = hp
+	_trail_d += hp.distance_to(_trail_last)
+	_trail_last = hp
+	if _trail_d > rng.randf_range(0.28, 0.55) and total > 0.0012:
+		_trail_d = 0.0
+		FX.blood_drip(wpos, rng.randf_range(0.08, 0.2) * clampf(total / 0.006, 0.6, 1.6))
+
+## Blood loss is fatal: the body just goes.
+func _bleed_out() -> void:
+	_collapse(-global_transform.basis.z, global_position, 0.0, "", true)
+
+# ---------------------------------------------------------------- alive on the floor
+
+## 0..1: how much this body hurts / how weak it is.
+func _floor_hurt() -> float:
+	var h := 0.0
+	for k in anim.injuries:
+		h = maxf(h, float(anim.injuries[k].sev))
+	for n in part_detached:
+		if part_detached[n] and part_defs[n].parent != "" and not part_detached.get(part_defs[n].parent, true):
+			h = 1.0
+	return clampf(maxf(h, (1.0 - blood) * 1.6), 0.0, 1.0)
+
+## On the floor and hurt: the body curls around the wound, knees come up,
+## a hand goes to it, and it rocks; calmer bodies just lie there.
+func _floor_pose(_delta: float) -> Dictionary:
+	var hurt := _floor_hurt()
+	var rest: Dictionary = Muscles.rest_pose()
+	# only once really lying down: a curl while still kneeling / sitting
+	# would hold the body up in a tuck instead of letting it go over
+	var ty: float = (parts["torso"] as RigidBody3D).global_position.y if not part_detached.get("torso", true) else 0.0
+	if ty < 0.36 * height:
+		_writhe_in = minf(1.0, _writhe_in + _delta / 1.2)
+	else:
+		_writhe_in = maxf(0.0, _writhe_in - _delta / 0.3)
+	hurt *= _writhe_in
+	if hurt < 0.15 or blood < BLOOD_COLLAPSE:
+		return rest
+	var ws := "l"
+	var best := -1.0
+	var leg := ""
+	for k in anim.injuries:
+		var sv := float(anim.injuries[k].sev)
+		if sv > best:
+			best = sv
+			var pn: String = anim.injuries[k].part
+			if pn.ends_with("_l") or pn.ends_with("_r"):
+				ws = pn.get_slice("_", 1)
+			else:
+				ws = "l" if (anim.injuries[k].local as Vector3).x >= 0.0 else "r"
+			leg = ws if k.begins_with("leg") else ""
+	var os := "r" if ws == "l" else "l"
+	var sg := 1.0 if ws == "l" else -1.0
+	var w := 0.5 + 0.5 * sin(_clock * 1.9 + float(get_instance_id() % 7))
+	var d := {
+		"torso": Vector3(-20.0 - 10.0 * w, 0.0, sg * 6.0 * w), "head": Vector3(-18.0, 0.0, 0.0),
+		"thigh_l": Vector3(45.0 + 15.0 * w, 0.0, 6.0), "thigh_r": Vector3(45.0 + 15.0 * w, 0.0, -6.0),
+		"shin_l": Vector3(-80.0, 0.0, 0.0), "shin_r": Vector3(-80.0, 0.0, 0.0),
+		"upperarm_" + ws: Vector3(50.0, 0.0, -sg * 22.0), "forearm_" + ws: Vector3(100.0, 0.0, 0.0),
+		"upperarm_" + os: Vector3(28.0, 0.0, -sg * 15.0), "forearm_" + os: Vector3(70.0, 0.0, 0.0),
+	}
+	if leg != "":
+		d["thigh_" + leg] = Vector3(70.0 + 10.0 * w, 0.0, sg * 4.0)
+		d["shin_" + leg] = Vector3(-105.0, 0.0, 0.0)
+	return Rig.blend(rest, Rig.from_deg(d), clampf(hurt * (0.65 + 0.35 * w), 0.0, 1.0))
+
+func _floor_tone() -> float:
+	var hurt := _floor_hurt() * _writhe_in
+	return (0.12 + hurt * 0.16) * clampf(blood / 0.7, 0.35, 1.0)
+
+## Decide what a living body on the floor does next.
+func _floor_action() -> void:
+	var legs_ok := can_get_up
+	for n in ["thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r", "pelvis", "torso"]:
+		if part_detached.get(n, true):
+			legs_ok = false
+	var drag := _drag_leg()
+	var weak := blood < BLOOD_KNEEL
+	var prone := _is_prone()
+	if not floor_acts and legs_ok:
+		_start_getup("getup")
+		return
+	if _getup_tries >= 2 and rng.randf() < 0.15:
+		_getup_tries = 0
+	if legs_ok and not weak and (drag == "" or _getup_tries > 0 or rng.randf() < 0.6):
+		_start_getup("getup")
+		return
+	if legs_ok and blood >= BLOOD_COLLAPSE and _getup_tries < 2 and rng.randf() < 0.7:
+		_start_getup("fail" if weak else "getup")
+		return
+	if prone and blood > BLOOD_DEATH + 0.05 and not part_detached.get("torso", true) and rng.randf() < 0.8:
+		_start_getup("crawl")
+		if state == "getup":
+			return
+	elif not prone and blood > 0.38 and rng.randf() < 0.6:
+		_roll_over("front" if drag != "" and rng.randf() < 0.6 else "side")
+	_floor_next = _phys_t + rng.randf_range(1.8, 3.6)
+
+## Roll from the back onto the side (or all the way onto the front, to
+## crawl): the far knee bends and the far arm reaches across the chest, and
+## the body is turned about its spine over ~0.8 s, the way a person pushes
+## off the floor with that foot and swings the arm over.
+func _roll_over(goal := "side") -> void:
+	if part_detached.get("torso", true) or part_detached.get("pelvis", true):
+		return
+	_roll_goal = goal
+	_roll_sgn = -1.0 if rng.randf() < 0.5 else 1.0
+	# a wounded side: roll onto the other side and hold the wound
+	var hs := _hurt_side()
+	if hs != "":
+		_roll_sgn = 1.0 if hs == "l" else -1.0
+	_roll_t = 0.85 if goal == "side" else 1.2
+	_rest_t = 0.0
+
+func _hurt_side() -> String:
+	var best := 0.0
+	var side := ""
+	for k in anim.injuries:
+		var sv := float(anim.injuries[k].sev)
+		var pn: String = anim.injuries[k].part
+		if sv > best and (pn.ends_with("_l") or pn.ends_with("_r")):
+			best = sv
+			side = pn.get_slice("_", 1)
+	return side
+
+func _facing_y() -> float:
+	return (-(parts["torso"] as RigidBody3D).global_transform.basis.z).y
+
+func _roll_tick(delta: float) -> Dictionary:
+	_roll_t -= delta
+	var fy := _facing_y()
+	var done := fy < 0.3 if _roll_goal == "side" else fy < -0.45
+	if done or part_detached.get("torso", true):
+		_roll_t = 0.0
+		_rest_t = 0.0
+	else:
+		# turn the trunk about the spine; gravity and the floor do the rest
+		var m := 0.0
+		for n in ["torso", "pelvis", "head"]:
+			if parts.has(n) and not part_detached[n]:
+				m += (parts[n] as RigidBody3D).mass
+		var tb: Basis = (parts["torso"] as RigidBody3D).global_transform.basis
+		var axis: Vector3 = tb.y.normalized() * _roll_sgn
+		# speed-controlled: push until the trunk turns at a steady human
+		# pace (~3 rad/s), past the side gravity takes over for the front
+		var w_now: float = (parts["torso"] as RigidBody3D).angular_velocity.dot(axis)
+		var w_want := 2.6 if _roll_goal == "side" else 3.2
+		if _roll_goal == "front" and fy < 0.15:
+			w_want = 0.0
+		var k := clampf((w_want - w_now) * 4.0, 0.0, 9.0) * m * float(height)
+		(parts["torso"] as RigidBody3D).apply_torque(axis * k * 0.6)
+		(parts["pelvis"] as RigidBody3D).apply_torque(axis * k * 0.4)
+	# far side = the side that lifts
+	var fs := "l" if _roll_sgn > 0.0 else "r"
+	var ns := "r" if fs == "l" else "l"
+	var sg := 1.0 if fs == "l" else -1.0
+	var d := {
+		"head": Vector3(-20.0, sg * -25.0, 0.0), "torso": Vector3(-12.0, sg * -12.0, 0.0),
+		"thigh_" + fs: Vector3(65.0, 0.0, -sg * 18.0), "shin_" + fs: Vector3(-95.0, 0.0, 0.0),
+		"thigh_" + ns: Vector3(25.0, 0.0, sg * 4.0), "shin_" + ns: Vector3(-40.0, 0.0, 0.0),
+		"upperarm_" + fs: Vector3(85.0, 0.0, -sg * 35.0), "forearm_" + fs: Vector3(45.0, 0.0, 0.0),
+		"upperarm_" + ns: Vector3(30.0, 0.0, sg * 25.0), "forearm_" + ns: Vector3(30.0, 0.0, 0.0),
+	}
+	return Rig.blend(Muscles.rest_pose(), Rig.from_deg(d), 0.9)
+
+# ---------------------------------------------------------------- explosions
+
+## A blast at `center`: fragments wound the parts facing it, the shock wave
+## throws the body (falloff with distance), close enough and it's fatal.
+func blast(center: Vector3, radius: float, power := 1.0) -> void:
+	var ref: Vector3 = (parts["pelvis"] as RigidBody3D).global_position
+	if parts.has("torso") and not part_detached["torso"]:
+		ref = (parts["torso"] as RigidBody3D).global_position
+	var off := ref - center
+	var dist := off.length()
+	if dist > radius:
+		return
+	var f := pow(1.0 - dist / radius, 1.5) * power
+	var dir := off.normalized() if dist > 0.01 else Vector3.UP
+	var dh := Vector3(dir.x, 0.0, dir.z)
+	if f < 0.02:
+		return
+	# fragments: the closest parts take most of it
+	var near: Array = []
+	for n in parts:
+		if not part_detached[n]:
+			near.append([n, (parts[n] as RigidBody3D).global_position.distance_to(center)])
+	near.sort_custom(func(a, b): return float(a[1]) < float(b[1]))
+	var total := 150.0 * f
+	var share := [0.36, 0.24, 0.16, 0.12, 0.12]
+	for i in range(mini(share.size(), near.size())):
+		var n: String = near[i][0]
+		if part_detached.get(n, true) or dead and i > 2:
+			continue
+		var b: RigidBody3D = parts[n]
+		var pos := b.global_position - (b.global_position - center).normalized() * 0.06
+		var dmg: float = total * float(share[i])
+		FX.blood_burst(pos, dir + Vector3(0, 0.3, 0), int(clampf(dmg * 0.5, 6.0, 30.0)), 1.1)
+		_add_wound(b, pos, dir)
+		_add_bleed(n, pos, dmg)
+		part_hp[n] = float(part_hp[n]) - dmg
+		if not dead:
+			_register_injury(n, pos, dir, dmg)
+		if part_hp[n] <= 0.0 and not part_destroyed[n]:
+			_on_part_destroyed(n, pos, dir, dmg * 1.5)
+	if ai != null and not dead:
+		ai.on_hit(dir, total)
+	FX.blood_pool(ref)
+	# the shock wave
+	if not dead and not ragdoll and f < 0.16:
+		if state == "idle" or state == "stagger":
+			# the shock wave shoves the whole body: a sway far out, stumbling
+			# steps closer in (the step logic decides if it's caught)
+			var hd := dh.normalized() if dh.length() > 0.01 else -global_transform.basis.z
+			loco.push(hd * lerpf(0.35, 1.6, clampf(f / 0.16, 0.0, 1.0)) * float(traits.push))
+			loco.spin(rng.randf_range(-0.8, 0.8) * f / 0.16)
+			anim.hit("torso", to_local(ref), (global_transform.affine_inverse().basis * dir).normalized(), 30.0, {})
+			state = "stagger"
+		return
+	if not dead:
+		_leave_floor_motion()
+		if not ragdoll:
+			state = "down"
+			anim.reset_motion()
+			_buckle = ""
+			_go_physical()
+	for n in parts:
+		var b: RigidBody3D = parts[n]
+		if b.freeze:
+			continue
+		var pd := b.global_position - center
+		var pf := clampf(1.0 - pd.length() / radius, 0.0, 1.0)
+		var pdir := pd.normalized() if pd.length() > 0.01 else Vector3.UP
+		var v := (pdir * 7.5 + Vector3.UP * 3.5) * pf * power * rng.randf_range(0.8, 1.15)
+		if part_detached[n]:
+			v *= 1.5
+		b.linear_velocity += v.limit_length(14.0)
+		b.angular_velocity += Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * 6.0 * pf
+
+func _enable_ai() -> void:
+	if ai == null:
+		ai = load("res://scripts/dummy_ai.gd").new(self)
+
+## Turn the wander / flee brain on or off.
+func set_ai(on: bool) -> void:
+	ai_enabled = on
+	if on:
+		if is_inside_tree() and loco != null:
+			_enable_ai()
+	else:
+		ai = null
+		if loco != null:
+			loco.v_des = Vector3.ZERO
+			loco.yaw_des = null
+			loco.run = 0.0
 
 # ---------------------------------------------------------------- destruction
 
@@ -905,22 +1562,30 @@ func _sever(pname: String, dir: Vector3, push: float) -> void:
 			lv = _anim_velocity(n)[0]
 		else:
 			lv = b.linear_velocity
+		# a severed piece no longer follows the body around
+		b.top_level = true
 		b.freeze = false
 		b.sleeping = false
 		b.linear_velocity = lv + dir.normalized() * push * 0.8 + Vector3(randf_range(-0.2, 0.2), 0.3, randf_range(-0.2, 0.2))
 		b.angular_velocity = Vector3(randf_range(-4, 4), randf_range(-2, 2), randf_range(-4, 4))
+	# the stump bleeds hard
+	if parent != "" and parts.has(parent) and not part_detached.get(parent, true):
+		var pb: RigidBody3D = parts[parent]
+		_bleeds.append({"part": parent, "local": pb.to_local(pb.global_transform * (part_defs[pname].pivot - part_defs[parent].pos)),
+			"rate": 0.022 * float(traits.bleed) * bleed_mult, "tau": 30.0})
 	# the stump and the severed piece start out touching: let them separate
 	if parent != "" and parts.has(parent):
 		parts[pname].add_collision_exception_with(parts[parent])
 	FX.play("squelch", -2.0, 0.7)
 
-func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := "") -> void:
+func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := "", bled := false) -> void:
 	if not dead:
 		dead = true
 		died.emit(self)
 	anim.reset_motion()
 	anim.clear_injuries()
-	var was_physical := ragdoll
+	var was_physical := ragdoll and state != "getup"
+	_leave_floor_motion()
 	state = "dead"
 	_death_kind = "head" if pname == "head" else "body"
 	if not was_physical:
@@ -937,6 +1602,13 @@ func _collapse(dir: Vector3, world_pos := Vector3.ZERO, dmg := 40.0, pname := ""
 			# a body is never perfectly balanced: a small random pitch and a
 			# sideways lean decide which way it finally slumps
 			parts["torso"].angular_velocity += tb.x * randf_range(-0.6, 0.6) + tb.z * randf_range(-1.1, 1.1)
+	elif bled:
+		# bled out: the legs fold and the body tips the way it leans
+		if not was_physical:
+			_nudge_upper(d, 0.3, Vector3.ZERO)
+		FX.play("thud", -6.0, 0.6)
+		FX.slam.emit(global_position + Vector3.UP * 1.2, 0.3)
+		return
 	elif not was_physical:
 		# a fatal body hit: the chest is driven back and the body folds
 		_nudge_upper(d, 0.7, Vector3.ZERO)

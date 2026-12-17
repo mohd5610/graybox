@@ -2,7 +2,9 @@
 
 A first-person gore sandbox built with **Godot 4.8** (GL Compatibility renderer, so it runs both on Linux desktop and in the browser).
 
-Big gray box arena, an AKM rifle, and gray mannequin "people" made of 15 jointed body parts.
+Big gray box arena, an AKM rifle, a pump shotgun, grenades, and gray mannequin
+"people" made of 15 jointed body parts that walk, stumble, bleed, crawl and get
+back up.
 
 ## What works right now (v0.1)
 
@@ -24,9 +26,11 @@ Big gray box arena, an AKM rifle, and gray mannequin "people" made of 15 jointed
 | Shift | Sprint |
 | Space | Jump |
 | Mouse | Look |
-| Left click | Fire |
-| Right click | Aim down sights |
+| Left click | Fire / throw |
+| Right click | Aim down sights (rifle, shotgun) |
 | R | Reload |
+| 1 / 2 / 3 | Rifle / shotgun / grenade |
+| T | People wander around on their own (on / off) |
 | G | Spawn a person in front of you |
 | X | Clear all people |
 | V | Toggle fly mode (noclip spectator camera) |
@@ -34,6 +38,16 @@ Big gray box arena, an AKM rifle, and gray mannequin "people" made of 15 jointed
 | Shift | Fly boost (in fly mode) |
 | Mouse wheel | Fly speed (in fly mode) |
 | Esc | Release mouse (click to capture again) |
+
+## Weapons
+
+- **AKM rifle**: 30 rounds, automatic, 30 damage per round.
+- **Pump shotgun**: 9 pellets of 14 damage in a 3.5° cone, 6 shells, a
+  visible pump between shots. Each pellet pushes less than a rifle round,
+  but a close blast lands them all at once.
+- **Grenade**: thrown, bounces, explodes after 2.5 s. Damage and push fall
+  off with distance (6 m radius): close bodies are thrown and torn up,
+  people at the edge only stagger.
 
 ## Hit & fall reactions
 
@@ -58,6 +72,28 @@ by a layered animation system and physical muscles. See
   when shot. Lethal hits trigger a short slow-mo.
 - **Dismemberment**: destroying a limb snaps its joint. The limbs below it
   come off with it, and the severed piece falls as one body.
+- **Balance**: people stand on a balance model (capture point). A shove is
+  caught with the ankles, then with one or more recovery steps (side-steps
+  and cross-over steps for sideways shoves); the arms react to the fall
+  direction. A shove too big to catch makes them fall.
+- **Hit direction**: bullets push the body the way they travel. A shoulder
+  hit turns it, a leg hit makes that knee dip.
+- **Knee catch**: a leg that gives way can be caught on one knee; the
+  person holds it there and stands again.
+- **On the floor**: hurt people curl toward the wound, roll onto their side or
+  front, crawl on their elbows (dragging a shot leg), and sometimes fail a
+  get-up and sink back down. Shot while getting up, they go back down from
+  the pose they're in.
+- **Bleeding**: wounds bleed until they clot. Blood loss makes people slower
+  and weaker, then they sway, drop to a knee, collapse and bleed out. Moving
+  wounded people leave a drip trail; bodies on the floor pool.
+- **Walking AI** (`T`): people wander the arena, stand around, avoid walls and
+  each other, and run from where shots come from. Leg wounds make them limp;
+  a running person shot in the leg trips.
+- **Everyone is different**: height (±8%), build and weight, skin shade,
+  walking pace, arm swing, posture, stance width, and temperament (normal,
+  tough, panicky) that changes how much hits push them, how fast they get
+  up and how readily they flee.
 
 Tuning constants live at the top of `scripts/person.gd` (`LEG_KNOCK_ACCUM`,
 `LEG_KNOCK_HITS`, `TORSO_KNOCK_ACCUM`, `DOWN_GETUP_DELAY`, ...). `--showcase`
@@ -96,6 +132,7 @@ godot --path .                      # play (if godot is on PATH)
 godot --headless --path . --fixed-fps 60 -- --smoke   # logic smoke test
 godot --headless --path . --fixed-fps 60 -- --diag    # ragdoll diagnostics
 godot --headless --path . --fixed-fps 60 res://tools/human_motion_bench.tscn   # motion quality bench
+godot --headless --path . --fixed-fps 60 res://tools/balance_bench.tscn -- 1 push   # balance / walk bench (push | walk)
 ```
 
 ## Export
@@ -112,20 +149,20 @@ The web build is static files (no threads / no special COOP-COEP headers needed)
 - `scripts/main.gd` — arena, lights, HUD wiring, spawning, input for G/X/Esc.
 - `scripts/player.gd` — FPS controller, AKM viewmodel rifle, hitscan shooting.
 - `scripts/person.gd` — jointed mannequin, per-part HP, wounds, state machine, dismemberment, ragdoll.
-- `scripts/body_rig.gd`, `body_animator.gd`, `muscle_driver.gd`, `body_joints.gd`, `getup_motion.gd` — the human motion system (see `docs/human_motion.md`).
+- `scripts/body_rig.gd`, `body_animator.gd`, `muscle_driver.gd`, `body_joints.gd`, `getup_motion.gd`, `locomotion.gd` — the human motion system (see `docs/human_motion.md`).
+- `scripts/dummy_ai.gd` — wandering / fleeing brain for a standing person.
 - `scripts/fx.gd` — autoload: blood particles, blood pools, bullet holes, synthesized audio.
 - `scripts/hud.gd` — crosshair, hit marker, ammo, counters, hints.
 - `tools/` — dev-only test scripts (excluded from exports).
 
 ## Ideas / next steps
 
-- More weapons (shotgun pellets, pistol, melee), weapon switching.
+- More weapons (pistol, melee).
 - Ballistics: bullets through limbs into the body behind; exit wounds.
-- Organs / bleeding out over time, blood trails from moving ragdolls.
-- Bone exposure on severe hits, gore chunks.
-- More reaction: crawling when both legs are hurt, reacting to hits during a get-up.
+- Organs, bone exposure on severe hits, gore chunks.
+- Groups: people who help a wounded person or drag them away.
 - Interactive props (crates that topple, glass, barrels).
-- Save/spawn presets, "experiment" tools (gravity gun, explosion, slow-mo).
+- Save/spawn presets, "experiment" tools (gravity gun, slow-mo).
 
 ## Repository & sync
 

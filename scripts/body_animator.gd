@@ -57,6 +57,11 @@ var injuries: Dictionary = {}
 var _clutch_w: Dictionary = {"arm_l": 0.0, "arm_r": 0.0}
 var _clutch_kind: Dictionary = {"arm_l": "", "arm_r": ""}
 var missing: Dictionary = {}    # detached parts (not animated)
+var foot_targets: Dictionary = {}  # s -> {p, b, swing, u}: person-space ankle targets (locomotion)
+var loco_layer: Dictionary = {}    # additive whole-body layer from the locomotion (degrees)
+var _heel_lift := {}                # s -> m the ankle is raised over a flexed-out foot
+var _dt := 0.016
+var walking := false               # the locomotion is in a gait
 
 func _init(part_defs: Dictionary) -> void:
 	rig = Rig.new(part_defs)
@@ -191,12 +196,16 @@ func reset_motion() -> void:
 
 func update(dt: float) -> Dictionary:
 	t += dt
+	if dt > 0.0:
+		_dt = dt
 	var p := Rig.copy_pose(stance)
 	_idle_layers(p, dt)
 	_attention_layer(p, dt)
 	_track_layer(p, dt)
 	_injury_layer(p, dt)
 	_spring_layer(p, dt)
+	if not loco_layer.is_empty():
+		Rig.add_layer(p, Rig.from_deg(loco_layer), 1.0)
 	_clamp_pose(p)
 	# FK for the upper body, then plant the feet and place the clutching hands
 	var x: Dictionary = rig.fk(p)
@@ -387,7 +396,28 @@ func _clamp_pose(p: Dictionary) -> void:
 		if not c.is_equal_approx(e):
 			p.q[n] = Rig.qdeg(c)
 
+## How far the ankle is raised over a foot flexed out of range (heel up).
+func heel_lift(s: String) -> float:
+	return _heel_lift.get(s, 0.0)
+
 func _legs(p: Dictionary, x: Dictionary) -> void:
+	# planted feet far apart (a wide catch step): lower the hips until every
+	# foot is in reach, instead of letting the leg fall short of the floor
+	if not foot_targets.is_empty():
+		var extra := 0.0
+		var pel0: Transform3D = x["pelvis"]
+		for s in ["l", "r"]:
+			if not foot_targets.has(s) or missing.has("thigh_" + s) or missing.has("shin_" + s):
+				continue
+			var a: Vector3 = foot_targets[s].p
+			var h: Vector3 = rig.joint_pos(pel0, "thigh_" + s)
+			var r: float = (float(rig.bone_len["thigh_" + s]) + float(rig.bone_len["shin_" + s])) * 0.985
+			var dh := Vector2(h.x - a.x, h.z - a.z).length()
+			if dh < r:
+				extra = minf(extra, a.y + sqrt(r * r - dh * dh) - h.y)
+		if extra < -0.0005:
+			p.root_pos.y += extra
+			x = rig.fk(p)
 	var pel: Transform3D = x["pelvis"]
 	for s in ["l", "r"]:
 		if missing.has("thigh_" + s) or missing.has("shin_" + s):
@@ -395,15 +425,45 @@ func _legs(p: Dictionary, x: Dictionary) -> void:
 		var sg := 1.0 if s == "l" else -1.0
 		var ankle: Vector3 = rig.piv["foot_" + s]
 		var foot_b := Basis(Vector3.UP, -sg * deg_to_rad(6.0))
+		var ft: Dictionary = foot_targets.get(s, {})
+		var moving := false
+		if not ft.is_empty():
+			ankle = ft.p
+			foot_b = ft.b
+			moving = bool(ft.swing) or walking
 		var inj: Dictionary = injuries.get("leg_" + s, {})
-		if not inj.is_empty():
+		if not inj.is_empty() and not moving:
 			var w: float = float(inj.w) * clampf(0.35 + float(inj.sev) * 0.8, 0.0, 1.0)
 			# heel lifts, foot slides a touch forward: the leg barely takes weight
 			ankle += Vector3(0.0, 0.035, -0.05) * w
 			foot_b = Basis(Vector3.RIGHT, deg_to_rad(-12.0 * w)) * foot_b
 		var hip: Vector3 = rig.joint_pos(pel, "thigh_" + s)
-		var pole := hip + pel.basis * Vector3(sg * 0.12, -0.25, -1.0)
+		# the knee points the way the foot does
+		var toe: Vector3 = foot_b * Vector3(0, 0, -1)
+		toe.y = 0.0
+		toe = toe.normalized() if toe.length() > 0.01 else Vector3(0, 0, -1)
+		var pole := hip + toe * 1.0 + foot_b * Vector3(sg * 0.12, 0.0, 0.0) + Vector3(0, -0.25, 0)
 		rig.solve_limb(p, "leg_" + s, pel, ankle, pole, 1.0, foot_b)
+		if not ft.is_empty() and not missing.has("foot_" + s):
+			# a deep lunge asks the ankle to flex past its range: like a person,
+			# the heel comes up and the foot rolls onto the ball / edge rather
+			# than sinking into the floor. Lifts at once, settles back smoothly.
+			var fx: Transform3D = rig.fk(p)["foot_" + s]
+			var need: float = maxf(0.0, -rig.lowest_y({"foot_" + s: fx}) - 0.004)
+			var cur: float = _heel_lift.get(s, 0.0)
+			cur = need if need > cur else move_toward(cur, need, _dt * 0.35)
+			_heel_lift[s] = cur
+			if cur > 0.0005:
+				ankle.y += cur
+				rig.solve_limb(p, "leg_" + s, pel, ankle, pole, 1.0, foot_b)
+				# a less-bent leg changes the clamp a little: settle it once more
+				fx = rig.fk(p)["foot_" + s]
+				var more: float = -rig.lowest_y({"foot_" + s: fx}) - 0.004
+				if more > 0.002:
+					cur += more
+					_heel_lift[s] = cur
+					ankle.y += more
+					rig.solve_limb(p, "leg_" + s, pel, ankle, pole, 1.0, foot_b)
 
 # ---------------------------------------------------------------- wound clutching
 
