@@ -46,7 +46,10 @@ tree; nothing here is claimed from reading the code alone.
   inert. Probing the exact scenario over twelve seeds showed down stretches of
   6.0 to 12.4 s, and the long ones were rest chains, not freezes. The check now
   treats a get-up, a roll or a new floor decision as activity, which is what it
-  meant, and the bound sits above the longest legitimate pause.
+  meant, and the bound sits above the longest legitimate pause. One smoke run
+  shortly after the fix merged into main still failed; its failing check was
+  lost to an output filter and eleven further runs on main all passed, so that
+  single failure stays recorded here as unexplained rather than fixed.
 * **One shout alarmed the whole arena at full strength.** The shout was reported
   with a loudness that put everyone within 22 m at maximum alarm. It is now
   reported so that people within a few metres are fully alert and the raise
@@ -60,7 +63,7 @@ tree; nothing here is claimed from reading the code alone.
 | Voice spectra | cepstral envelope on the rendered buffers | real formant peaks: grunt F1 511 Hz / F2 1416 Hz against a designed 520 / 1300; shout 554 / 1863 against 600 / 1800 |
 | Blood slick | `res://tools/slip_bench.tscn` | PASS 10/10 on seeds 1, 7, 42, 999, 5150. Dry floor: 0 slips, grip 1.00. Fresh blood: grip 0.15, 2–3 slips per crossing, balance arms come up (slip_t up to 0.44 s), no NaN, nothing through the floor, body survives |
 | Voice panic | `res://tools/distress_bench.tscn` | PASS 6/6 on seeds 1, 7, 42, 999, 2024, 4411. A heavy hit shouts; a body 4 m away goes to 0.98 alarm, one 25 m away only 0.18 |
-| Smoke | `-- --smoke` | PASS, 9 consecutive runs, 0 failures (it used to fail about one run in three on the frozen check above) |
+| Smoke | `-- --smoke` | PASS, 20 consecutive runs (9 on the fix branch, 11 on merged main); one run on main failed and could not be reproduced (see the frozen-check note above) |
 | Reaction audit | `res://tools/reaction_audit.tscn` | PLAN_GATE PASS (0 failing plans), INTERRUPT_GATE PASS (worst ratio 1.81, limit 3.0) |
 | Balance, push and walk | `res://tools/balance_bench.tscn -- 1234 push|walk` | PASS both |
 | Joint limits | `res://tools/joint_limit_check.tscn` | PASS, 0 of 46 cases out of range |
