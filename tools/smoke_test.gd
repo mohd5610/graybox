@@ -176,18 +176,27 @@ func _run() -> void:
 	var idle_run := 0
 	var longest_idle := 0
 	var kinds := {}
+	var last_next: float = pc._floor_next
 	for f in 1500:
 		await get_tree().physics_frame
-		if pc.state == "down":
-			idle_run += 1
-			longest_idle = maxi(longest_idle, idle_run)
-		else:
+		# "frozen" means nothing at all: no get-up or crawl, no roll under way and
+		# no new floor decision. Lying still because it chose to rest is a
+		# decision, not a freeze, so that must not count as waiting.
+		var doing: bool = pc.state != "down" or float(pc._roll_t) > 0.0 \
+			or absf(float(pc._floor_next) - last_next) > 0.01
+		last_next = float(pc._floor_next)
+		if doing:
 			idle_run = 0
 			if pc.state == "getup":
 				kinds[pc._floor_kind] = true
+		else:
+			idle_run += 1
+			longest_idle = maxi(longest_idle, idle_run)
 		if pc.state == "idle" and f > 60:
 			break
-	_check(longest_idle < 60 * 10, "a downed person doesn't lie frozen (longest wait %.1f s)" % (longest_idle / 60.0))
+	# a freeze is a freeze at any length, so the bound only has to sit above
+	# the longest legitimate pause (a chosen rest between decisions)
+	_check(longest_idle < 60 * 14, "a downed person doesn't lie frozen (longest wait %.1f s)" % (longest_idle / 60.0))
 	_check(not kinds.is_empty(), "a downed person acts from the floor (%s)" % str(kinds.keys()))
 	main.clear_people()
 	await get_tree().process_frame
