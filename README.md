@@ -41,6 +41,25 @@ back up.
 | Mouse wheel | Fly speed (in fly mode) |
 | Esc | Release mouse (click to capture again) |
 
+## Game modes
+
+The start screen leads to two modes:
+
+- **Sandbox** opens the original first-person graybox map with its existing
+  weapons, people and physics sandbox.
+- **War** opens an overhead tactical view of the same arena. Choose Blue or
+  Red, select a 1x / 5x / 10x squad size, then add AK-47 riflemen or shotgun
+  infantry. The battle begins as soon as the first unit is spawned. Orders
+  include Attack, Defend and Flank; select units and click the ground to move
+  them. Pause, 0.5x / 1x / 2x simulation speed and total casualties are shown
+  in the battle HUD. WASD pans the camera, the mouse wheel zooms and
+  right-drag rotates the view.
+
+The war mode is an early real-time tactical prototype: teams autonomously
+move, engage visible enemies and exchange visible projectiles. Unit models
+are intentionally lightweight while the battle controls and simulation are
+being established.
+
 ## Weapons
 
 - **AKM rifle**: 30 rounds, automatic, 30 damage per round.
@@ -132,6 +151,8 @@ and collision shapes from that JSON.
 ./build.sh                          # rebuild Linux + Web into build/
 godot --path .                      # play (if godot is on PATH)
 godot --headless --path . --fixed-fps 60 -- --smoke   # logic smoke test
+godot --headless --path . --fixed-fps 60 -- --war-smoke  # war mode smoke test
+godot --headless --path . -- --menu-smoke               # menu flow smoke test
 godot --headless --path . --fixed-fps 60 -- --diag    # ragdoll diagnostics
 godot --headless --path . --fixed-fps 60 res://tools/human_motion_bench.tscn   # motion quality bench
 godot --headless --path . --fixed-fps 60 res://tools/balance_bench.tscn -- 1 push   # balance / walk bench (push | walk)

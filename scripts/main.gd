@@ -4,12 +4,19 @@ extends Node3D
 const PersonScript := preload("res://scripts/person.gd")
 const PlayerScript := preload("res://scripts/player.gd")
 const HudScript := preload("res://scripts/hud.gd")
+const GameUiScript := preload("res://scripts/game_ui.gd")
+const WarModeScript := preload("res://scripts/war_mode.gd")
 
 const ARENA := 22.0
 const WALL_H := 10.0
 
 var player: CharacterBody3D
 var hud: Control
+var hud_layer: CanvasLayer
+var game_ui: CanvasLayer
+var war_mode
+var preview_camera: Camera3D
+var current_mode := "menu"
 var people: Array = []
 var spawned_total := 0
 var downed := 0
@@ -21,31 +28,139 @@ func _ready() -> void:
 	_rng.randomize()
 	_build_environment()
 	_build_arena()
-	_spawn_player()
-	_build_hud()
 	var args := OS.get_cmdline_user_args()
 	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel") or args.has("--woundcheck"):
 		ai_on = false
 
-	for p in [Vector2(-5.5, 0.5), Vector2(-2.8, -1.5), Vector2(0.0, -0.5), Vector2(2.8, -1.5), Vector2(4.2, 2.8)]:
-		_spawn_person_at(Vector3(p.x, 0.0, p.y))
+	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel") or args.has("--woundcheck"):
+		_start_sandbox()
+	elif args.has("--war-smoke"):
+		_build_game_ui()
+		_start_war()
+		var war_smoke: Node = load("res://tools/war_smoke_test.gd").new()
+		add_child(war_smoke)
+	else:
+		_create_preview_camera()
+		_build_game_ui()
 
-	if OS.get_cmdline_user_args().has("--smoke"):
+	if args.has("--smoke"):
 		var smoke: Node = load("res://tools/smoke_test.gd").new()
 		add_child(smoke)
-	elif OS.get_cmdline_user_args().has("--diag"):
+	elif args.has("--diag"):
 		var diag: Node = load("res://tools/diag.gd").new()
 		add_child(diag)
-	elif OS.get_cmdline_user_args().has("--showcase"):
+	elif args.has("--showcase"):
 		var show: Node = load("res://tools/showcase.gd").new()
 		add_child(show)
-	elif OS.get_cmdline_user_args().has("--woundcheck"):
+	elif args.has("--woundcheck"):
 		var wc: Node = load("res://tools/wound_check.gd").new()
 		add_child(wc)
-	elif OS.get_cmdline_user_args().has("--reel"):
+	elif args.has("--reel"):
 		var reel: Node = load("res://tools/reel.gd").new()
 		hud.recording = true
 		add_child(reel)
+	elif args.has("--menu-smoke"):
+		var menu_smoke: Node = load("res://tools/menu_smoke_test.gd").new()
+		add_child(menu_smoke)
+
+func _build_game_ui() -> void:
+	game_ui = GameUiScript.new()
+	add_child(game_ui)
+	game_ui.sandbox_requested.connect(_start_sandbox)
+	game_ui.war_requested.connect(_start_war)
+	game_ui.spawn_requested.connect(_spawn_war_units)
+	game_ui.order_requested.connect(_set_war_order)
+	game_ui.pause_requested.connect(_toggle_war_pause)
+	game_ui.speed_requested.connect(_set_war_speed)
+	game_ui.menu_requested.connect(_return_to_menu)
+
+func _create_preview_camera() -> void:
+	if is_instance_valid(preview_camera):
+		preview_camera.queue_free()
+	preview_camera = Camera3D.new()
+	preview_camera.position = Vector3(15.0, 17.0, 19.0)
+	add_child(preview_camera)
+	preview_camera.look_at(Vector3.ZERO, Vector3.UP)
+	preview_camera.current = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _start_sandbox() -> void:
+	if current_mode == "sandbox":
+		return
+	current_mode = "sandbox"
+	if is_instance_valid(preview_camera):
+		preview_camera.queue_free()
+		preview_camera = null
+	if is_instance_valid(war_mode):
+		war_mode.close()
+		war_mode.queue_free()
+		war_mode = null
+	if is_instance_valid(game_ui):
+		game_ui.visible = false
+	_spawn_player()
+	player.camera.make_current()
+	_build_hud()
+	if people.is_empty():
+		for p in [Vector2(-5.5, 0.5), Vector2(-2.8, -1.5), Vector2(0.0, -0.5), Vector2(2.8, -1.5), Vector2(4.2, 2.8)]:
+			_spawn_person_at(Vector3(p.x, 0.0, p.y))
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _start_war() -> void:
+	if current_mode == "war":
+		return
+	current_mode = "war"
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if is_instance_valid(preview_camera):
+		preview_camera.queue_free()
+		preview_camera = null
+	if is_instance_valid(player):
+		player.queue_free()
+		player = null
+	if is_instance_valid(hud_layer):
+		hud_layer.queue_free()
+		hud_layer = null
+		hud = null
+	clear_people()
+	war_mode = WarModeScript.new()
+	add_child(war_mode)
+	war_mode.setup(self, game_ui)
+	game_ui.show_war_mode()
+
+func _spawn_war_units(team: String, weapon: String, amount: int) -> void:
+	if current_mode == "war" and is_instance_valid(war_mode):
+		war_mode.spawn_units(team, weapon, amount)
+
+func _set_war_order(order: String) -> void:
+	if current_mode == "war" and is_instance_valid(war_mode):
+		war_mode.set_order(order)
+
+func _toggle_war_pause() -> void:
+	if current_mode == "war" and is_instance_valid(war_mode):
+		war_mode.toggle_pause()
+
+func _set_war_speed(speed: float) -> void:
+	if current_mode == "war" and is_instance_valid(war_mode):
+		war_mode.set_speed(speed)
+
+func _return_to_menu() -> void:
+	current_mode = "menu"
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if is_instance_valid(war_mode):
+		war_mode.close()
+		war_mode.queue_free()
+		war_mode = null
+	if is_instance_valid(player):
+		player.queue_free()
+		player = null
+	if is_instance_valid(hud_layer):
+		hud_layer.queue_free()
+		hud_layer = null
+		hud = null
+	clear_people()
+	if is_instance_valid(game_ui):
+		game_ui.return_to_menu()
+	_create_preview_camera()
 
 # ---------------------------------------------------------------- world
 
@@ -136,7 +251,8 @@ func _spawn_player() -> void:
 	add_child(player)
 	player.position = Vector3(0, 0.05, 9.0)
 	player.hit_person.connect(_on_hit_person)
-	FX.slam.connect(_on_body_slam)
+	if not FX.slam.is_connected(_on_body_slam):
+		FX.slam.connect(_on_body_slam)
 
 func _on_body_slam(pos: Vector3, strength: float) -> void:
 	if player == null:
@@ -151,14 +267,14 @@ func _on_hit_person() -> void:
 		hud.flash_hit()
 
 func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	layer.name = "HudLayer"
-	add_child(layer)
+	hud_layer = CanvasLayer.new()
+	hud_layer.name = "HudLayer"
+	add_child(hud_layer)
 	hud = HudScript.new()
-	layer.add_child(hud)
+	hud_layer.add_child(hud)
 
 func _process(_delta: float) -> void:
-	if hud == null or player == null:
+	if current_mode != "sandbox" or hud == null or player == null:
 		return
 	hud.ammo = player.ammo
 	hud.mag_size = player.mag_size
@@ -239,6 +355,8 @@ func clear_people() -> void:
 	downed = 0
 
 func _unhandled_input(event: InputEvent) -> void:
+	if current_mode != "sandbox":
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE:
