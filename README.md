@@ -105,6 +105,32 @@ Esc cancels it.
   allowed at once and they age out, so a long fight cannot grow the scene;
   deaths beyond that budget keep the cheap posed collapse.
 
+### Wounds, cover and soldier AI
+
+Hits land by body zone, worked out from where the round crossed the soldier:
+head (2.6x damage), torso (1x), arm (0.6x) and legs (0.72x). An arm hit is
+judged from the lateral offset of the impact, so a round that grazes a side
+takes the arm rather than the chest, and the sim remembers which arm it was.
+
+- An arm hit costs accuracy and rate of fire, and the soldier stops using the
+  foregrip: it holds the rifle one-handed with the hurt arm hanging, with a
+  wider cone and a slower trigger. A second arm hit makes it worse.
+- A leg hit slows the soldier and gives it a dragging limp, shorter stride and
+  a roll in the step.
+- Four hits, two leg hits, or health below a third make a soldier wounded. A
+  wounded soldier stops advancing, looks for cover on the far side of a block
+  that actually breaks line of sight, crouches behind it, and leans out to
+  shoot when it has nothing to hit from cover. It re-checks for better cover
+  every couple of seconds, and the view shows the crouch, the lean and the
+  fire from behind the block.
+
+Soldiers carry a real AKM model rather than a box: correct 0.89 m length,
+muzzle at the barrel, magazine and stock where they belong, held in the right
+hand and shouldered when aiming. The model is only attached within 24 m of the
+camera and drops back to the cheap box beyond 31 m, so 100+ soldiers stay
+affordable. Gunfire is played through the shared sound pool with a few voices
+per frame, quieter with distance and pitched down for the shotgun.
+
 ### Adding a unit
 
 Add an entry to `UNITS` and `WEAPONS` in `scripts/war/war_data.gd` and list

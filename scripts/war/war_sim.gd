@@ -65,6 +65,20 @@ class Unit:
 	var death_style = 0
 	var corpse_slot = -1
 	var ragdolled = false
+	# --- wounds: damage that changes how a soldier fights
+	var hits = 0                 # rounds that landed on this soldier
+	var arm_hits = 0
+	var leg_hits = 0
+	var arm_hurt = 0.0           # 0..1: a wrecked arm (one-handed, wild aim)
+	var leg_hurt = 0.0           # 0..1: a wrecked leg (slow, limping)
+	var arm_side = "r"           # which arm took it
+	var wounded = false          # hits >= 4 or badly hurt: fight from cover
+	var crouch = 0.0             # view posture target, 0 standing .. 1 crouched
+	var cover_pos = null         # where this soldier wants to hide
+	var cover_peek = null        # where it leans out to shoot from the cover
+	var cover_t = 0.0
+	var peek_t = 0.0
+	var peek_out = 0.0
 
 class Bullet:
 	var pos = Vector3.ZERO
@@ -96,6 +110,8 @@ var _grid: Dictionary = {}
 var _grid_cells: Array = []
 var _corpses: Array = []
 var _unit_by_id: Dictionary = {}
+# cover searches are the only expensive part of wounds, so a few run per tick
+var _cover_budget := 0
 
 func _init() -> void:
 	rng.randomize()
@@ -172,6 +188,7 @@ func _clamp_map(p: Vector3) -> Vector3:
 # ---------------------------------------------------------------- stepping
 
 func step(dt: float) -> void:
+	_cover_budget = 3
 	sim_time += dt
 	_rebuild_grid()
 	for u in units:
@@ -203,7 +220,11 @@ func _tick_unit(u, dt: float) -> void:
 	# --- movement goal
 	var goal = null
 	var want_speed = 1.0
-	if u.move_order != null:
+	if u.wounded:
+		# too hurt to keep advancing: get behind something and trade from cover
+		goal = _cover_goal(u, dt)
+		want_speed = 0.9
+	elif u.move_order != null:
 		goal = u.move_order
 		if Vector2(u.pos.x - goal.x, u.pos.z - goal.z).length() < 0.75:
 			u.move_order = null
@@ -245,13 +266,22 @@ func _tick_unit(u, dt: float) -> void:
 			move_dir = _steer(u, delta.normalized(), dt)
 			moving = move_dir.length() > 0.01
 	if moving:
-		var step_len = u.speed * want_speed * dt
+		var hurt_speed: float = (1.0 - 0.45 * u.leg_hurt) * (0.82 if u.wounded else 1.0)
+		var step_len = u.speed * want_speed * hurt_speed * dt
 		var next = u.pos + move_dir * step_len
 		next = _slide(u, u.pos, next)
 		u.pos = _clamp_map(next)
 		u.walk = minf(1.0, u.walk + dt * 4.0)
 	else:
 		u.walk = maxf(0.0, u.walk - dt * 5.0)
+
+	# --- posture: a badly hurt soldier fights low
+	var want_crouch: float = 0.0
+	if u.wounded:
+		want_crouch = 0.9
+	elif u.leg_hurt > 0.0 and not moving:
+		want_crouch = 0.25 * u.leg_hurt
+	u.crouch = lerpf(u.crouch, want_crouch, minf(1.0, dt * 4.0))
 
 	# --- facing: the target wins, otherwise the walk direction
 	var face = Vector3.ZERO
@@ -443,7 +473,8 @@ func _los_points(from: Vector3, to: Vector3) -> bool:
 
 func _shoot(u, target) -> void:
 	var w: Dictionary = u.weapon
-	u.fire_cd = 60.0 / float(w.rpm)
+	# a wrecked arm is slow on the trigger and cannot hold the rifle steady
+	u.fire_cd = 60.0 / float(w.rpm) * (1.0 + 0.9 * u.arm_hurt)
 	u.muzzle_t = 0.055
 	var fwd = Vector3(-sin(u.yaw), 0.0, -cos(u.yaw))
 	var muzzle_pos: Vector3 = u.pos + fwd * float(w.muzzle) + Vector3(0, 1.32, 0)
@@ -452,6 +483,12 @@ func _shoot(u, target) -> void:
 	var travel: float = muzzle_pos.distance_to(aim_at)
 	var rf: float = clampf(travel / maxf(1.0, float(w.range)), 0.0, 1.0)
 	var spread_deg: float = float(w.spread) + float(w.move_spread) * u.walk + float(w.get("range_spread", 0.0)) * rf * rf
+	# wounds, crouching and pain all cost accuracy
+	spread_deg += u.arm_hurt * 2.6 + u.leg_hurt * 0.5
+	if u.wounded:
+		spread_deg += 0.9
+	if u.crouch > 0.5:
+		spread_deg *= 0.85
 	var pellets = int(w.pellets)
 	var dirs: Array = []
 	for i in pellets:
@@ -526,19 +563,22 @@ func _tick_bullets(dt: float) -> void:
 			var y: float = point.y - hit_unit.pos.y
 			var zone = "torso"
 			var mult = 1.0
+			var lateral: float = (point.x - hit_unit.pos.x) * cos(hit_unit.yaw) - (point.z - hit_unit.pos.z) * sin(hit_unit.yaw)
 			if y > 1.52:
 				zone = "head"
 				mult = 2.6
 			elif y < 0.92:
 				zone = "legs"
 				mult = 0.72
-			elif y < 1.2:
-				zone = "torso"
-				mult = 1.0
+			elif absf(lateral) > 0.21:
+				# a side-on round takes the arm instead of the chest
+				zone = "arm"
+				mult = 0.6
 			var dmg: float = b.damage * mult
 			hit_unit.hp -= dmg
 			hit_unit.hit_t = sim_time
 			hit_unit.hit_dir = b.vel.normalized()
+			_hurt(hit_unit, zone, point, b.vel, dmg)
 			var lethal = hit_unit.hp <= 0.0
 			bullet_hit.emit(hit_unit, zone, point, b.vel.normalized(), dmg, lethal)
 			_kill_bullet(b)
@@ -551,6 +591,105 @@ func _tick_bullets(dt: float) -> void:
 			continue
 		if b.ttl <= 0.0:
 			_kill_bullet(b)
+
+## Wounds that change how a soldier fights. An arm hit trades accuracy and
+## rate of fire; a leg hit costs speed and eventually the ability to stand;
+## four hits or a badly hurt body forces the soldier to fight from cover.
+func _hurt(u, zone: String, point: Vector3, vel: Vector3, _dmg: float) -> void:
+	u.hits += 1
+	match zone:
+		"arm":
+			u.arm_hits += 1
+			u.arm_hurt = minf(1.0, u.arm_hurt + 0.6)
+			var lateral: float = (point.x - u.pos.x) * cos(u.yaw) - (point.z - u.pos.z) * sin(u.yaw)
+			u.arm_side = "r" if lateral > 0.0 else "l"
+		"legs":
+			u.leg_hits += 1
+			u.leg_hurt = minf(1.0, u.leg_hurt + 0.55)
+	if not u.wounded and (u.hits >= 4 or u.hp <= u.max_hp * 0.35 or u.leg_hits >= 2):
+		u.wounded = true
+		u.cover_pos = null
+		u.cover_peek = null
+		u.cover_t = 0.0
+		u.order = "defend" if u.order == "attack" else u.order
+
+## Somewhere to hide from `threat` within `reach`: a spot on the far side of a
+## solid box that breaks line of sight, plus a spot beside it to lean out of.
+func _find_cover(from: Vector3, threat: Vector3, reach: float) -> Dictionary:
+	var best := {}
+	var best_d: float = reach
+	var eye_target: Vector3 = threat + Vector3(0, CHEST, 0)
+	for box in boxes:
+		if box.max.y < 1.15:
+			continue                      # too low to hide behind
+		var center := Vector3((box.min.x + box.max.x) * 0.5, 0.0, (box.min.z + box.max.z) * 0.5)
+		var flat := Vector2(center.x - from.x, center.z - from.z).length()
+		if flat > reach + 7.0:
+			continue
+		var away := Vector3(center.x - threat.x, 0.0, center.z - threat.z)
+		if away.length() < 0.01:
+			continue
+		away = away.normalized()
+		var ext: float = absf(away.x) * (box.max.x - box.min.x) * 0.5 + absf(away.z) * (box.max.z - box.min.z) * 0.5
+		var hide := Vector3(center.x, 0.0, center.z) + away * (ext + 0.62)
+		hide = _clamp_map(hide)
+		if _solid(hide, 0.45):
+			continue
+		if _los_points(hide + Vector3(0, 1.0, 0), eye_target):
+			continue                      # not actually hidden
+		var d: float = from.distance_to(hide)
+		if d >= best_d:
+			continue
+		var tangent := Vector3(-away.z, 0.0, away.x)
+		var peek: Vector3 = hide + tangent * 1.35
+		if _solid(peek, 0.45) or _los_points(peek + Vector3(0, 1.0, 0), eye_target):
+			peek = hide - tangent * 1.35
+			if _solid(peek, 0.45):
+				peek = hide
+		best_d = d
+		best = {"pos": hide, "peek": peek}
+	return best
+
+## Where a wounded soldier should be walking this tick: to cover, then lean out
+## and back in to trade shots.
+func _cover_goal(u, dt: float) -> Variant:
+	if u.cover_pos == null:
+		u.cover_t -= dt
+		if u.cover_t > 0.0:
+			return null
+		u.cover_t = 3.0
+		if _cover_budget <= 0:
+			u.cover_t = 0.2
+			return null
+		_cover_budget -= 1
+		var threat = u.target
+		if threat == null:
+			threat = _nearest_enemy_any(u)
+		if threat == null:
+			return null
+		var c: Dictionary = _find_cover(u.pos, threat.pos, 15.0)
+		if c.is_empty():
+			return null
+		u.cover_pos = c.pos
+		u.cover_peek = c.peek
+		u.peek_t = 0.0
+		u.peek_out = 0.0
+	var hide: Vector3 = u.cover_pos
+	if Vector2(u.pos.x - hide.x, u.pos.z - hide.z).length() > 0.9:
+		return hide
+	# at cover: hide, then lean out to shoot when nothing can be hit from here
+	if u.target != null and u.los:
+		u.peek_t = randf_range(1.2, 2.4)
+		return null
+	u.peek_t -= dt
+	if u.peek_t <= 0.0:
+		u.peek_t = randf_range(1.5, 2.8)
+		u.peek_out = 0.0 if u.peek_out > 0.0 else 1.0
+	if u.peek_out > 0.0 and u.cover_peek != null:
+		var p: Vector3 = u.cover_peek
+		if Vector2(u.pos.x - p.x, u.pos.z - p.z).length() > 0.5:
+			return p
+	return null
 
 func _kill_bullet(b) -> void:
 	b.alive = false

@@ -4,6 +4,8 @@ extends Node3D
 ## are driven by the simulation clock, so pausing freezes the animation too.
 
 const MODEL_JSON = "res://assets/rthro/model.json"
+const AKM_SCENE = preload("res://assets/akm/akm.fbx")
+const AKM_SCALE = 1.0
 const PARTS_DIR = "res://assets/rthro/parts/"
 
 const ORDER = [
@@ -32,6 +34,8 @@ var unit                              # sim unit
 var parts: Array[MeshInstance3D] = []
 var selected_ring: MeshInstance3D
 var gun: MeshInstance3D
+var akm: Node3D
+var gun_mesh: Mesh
 var dead_shown = false
 
 var _angles = PackedVector3Array()   # euler degrees per part
@@ -185,6 +189,7 @@ func setup(u) -> void:
 	var is_shotgun: bool = u.key == "shotgun_soldier"
 	gm.size = Vector3(0.075, 0.1, 0.62 if is_shotgun else 0.86)
 	gun.mesh = gm
+	gun_mesh = gm
 	gun.material_override = _mat_dark()
 	gun.position = Vector3(0.16, 1.3, -0.3)
 	gun.rotation = Vector3(0, 0, 0)
@@ -238,6 +243,13 @@ func sync(alpha: float, cam_distance: float, paused: bool, now: float) -> void:
 		dead_shown = true
 		if is_instance_valid(selected_ring):
 			selected_ring.visible = false
+	# the AK-47 soldier carries a real AKM model up close; far away the cheap
+	# box keeps 100+ soldiers affordable
+	if unit.key == "ak47_soldier" and not unit.dead:
+		if cam_distance < 24.0:
+			_show_akm(true)
+		elif cam_distance > 31.0:
+			_show_akm(false)
 	# level of detail: distant soldiers do not need 60 Hz posing
 	var interval = 0.0
 	if cam_distance > 34.0:
@@ -252,6 +264,20 @@ func sync(alpha: float, cam_distance: float, paused: bool, now: float) -> void:
 		return
 	_last_pose_t = unit.anim_t
 	_apply_pose(now)
+
+func _show_akm(on: bool) -> void:
+	if on and akm == null:
+		var node: Node3D = AKM_SCENE.instantiate()
+		node.scale = Vector3.ONE * AKM_SCALE
+		node.rotation_degrees = Vector3(0, 180, 0)
+		node.position = Vector3(0.0, -0.05, -0.12)
+		gun.add_child(node)
+		akm = node
+		gun.mesh = null
+	elif not on and akm != null:
+		akm.queue_free()
+		akm = null
+		gun.mesh = gun_mesh
 
 func _apply_pose(now: float) -> void:
 	var u = unit
@@ -278,6 +304,28 @@ func _apply_pose(now: float) -> void:
 	_angles[IDX["foot_r"]] = Vector3(lift_r * 0.35 + swing * 0.18, 0, 0)
 	_root_off.y = -absf(sin(phase)) * 0.035 * walk
 
+	# --- a hurt leg drags: shorter swing, less lift, a roll in the step
+	var limp: float = u.leg_hurt
+	if limp > 0.01:
+		var drag: float = 1.0 - 0.6 * limp
+		_angles[IDX["thigh_l"]] = Vector3(swing * drag, 0.0, 3.0 * limp)
+		_angles[IDX["shin_l"]] = Vector3(-lift_l * drag, 0, 0)
+		_angles[IDX["foot_l"]] = Vector3(lift_l * 0.2, 0, 0)
+		_angles[IDX["torso"]] = _angles[IDX["torso"]] + Vector3(6.0 * limp, 0.0, 5.0 * limp * sin(phase))
+
+	# --- crouch: knees fold, hips drop, chest comes forward over the knees
+	if u.crouch > 0.01:
+		var c: float = clampf(u.crouch, 0.0, 1.0)
+		_angles[IDX["thigh_l"]] = _angles[IDX["thigh_l"]] + Vector3(52.0 * c, 0, -4.0 * c)
+		_angles[IDX["thigh_r"]] = _angles[IDX["thigh_r"]] + Vector3(52.0 * c, 0, 4.0 * c)
+		_angles[IDX["shin_l"]] = _angles[IDX["shin_l"]] + Vector3(-76.0 * c, 0, 0)
+		_angles[IDX["shin_r"]] = _angles[IDX["shin_r"]] + Vector3(-76.0 * c, 0, 0)
+		_angles[IDX["foot_l"]] = _angles[IDX["foot_l"]] + Vector3(24.0 * c, 0, 0)
+		_angles[IDX["foot_r"]] = _angles[IDX["foot_r"]] + Vector3(24.0 * c, 0, 0)
+		_angles[IDX["torso"]] = _angles[IDX["torso"]] + Vector3(14.0 * c, 0, 0)
+		_angles[IDX["head"]] = _angles[IDX["head"]] + Vector3(-12.0 * c, 0, 0)
+		_root_off.y -= 0.44 * c
+
 	# --- torso and head
 	var lean: float = -5.0 if aiming else 0.0
 	_angles[IDX["torso"]] = Vector3(lean + breath * 0.5, 0, sin(phase) * 1.2 * walk)
@@ -291,12 +339,27 @@ func _apply_pose(now: float) -> void:
 		if u.muzzle_t > 0.0:
 			kick = u.muzzle_t / 0.055 * 5.0
 		var sway_aim: float = sin(t * 1.4 + u.seed) * 0.8
-		_angles[IDX["upperarm_r"]] = Vector3(78.0 - kick * 0.8, -10.0, -14.0)
-		_angles[IDX["forearm_r"]] = Vector3(38.0 + kick, 0, 0)
-		_angles[IDX["hand_r"]] = Vector3(0, 0, 10.0)
-		_angles[IDX["upperarm_l"]] = Vector3(70.0 - kick * 0.5, 14.0, 22.0)
-		_angles[IDX["forearm_l"]] = Vector3(66.0, 0, -18.0)
-		_angles[IDX["hand_l"]] = Vector3(0, 0, 0)
+		# the chest leans forward when crouched; keep the rifle level by
+		# taking that lean back out of the shoulders
+		var crouch_lean: float = 14.0 * clampf(u.crouch, 0.0, 1.0)
+		if u.arm_hurt >= 0.5:
+			# one arm is done: the good arm holds the rifle alone, the other hangs
+			var bad: String = "l" if u.arm_side == "l" else "r"
+			var good: String = "r" if bad == "l" else "l"
+			var gs: float = -1.0 if good == "r" else 1.0
+			_angles[IDX["upperarm_" + good]] = Vector3(72.0 - kick * 0.8 - crouch_lean, 8.0 * gs, -10.0 * gs)
+			_angles[IDX["forearm_" + good]] = Vector3(46.0 + kick, 0, 0)
+			_angles[IDX["hand_" + good]] = Vector3(0, 0, 8.0 * gs)
+			_angles[IDX["upperarm_" + bad]] = Vector3(6.0, 0, 4.0 * -gs)
+			_angles[IDX["forearm_" + bad]] = Vector3(10.0, 0, 0)
+			_angles[IDX["hand_" + bad]] = Vector3.ZERO
+		else:
+			_angles[IDX["upperarm_r"]] = Vector3(78.0 - kick * 0.8 - crouch_lean, -10.0, -14.0)
+			_angles[IDX["forearm_r"]] = Vector3(38.0 + kick, 0, 0)
+			_angles[IDX["hand_r"]] = Vector3(0, 0, 10.0)
+			_angles[IDX["upperarm_l"]] = Vector3(70.0 - kick * 0.5 - crouch_lean, 14.0, 22.0)
+			_angles[IDX["forearm_l"]] = Vector3(66.0, 0, -18.0)
+			_angles[IDX["hand_l"]] = Vector3(0, 0, 0)
 		_angles[IDX["torso"]] += Vector3(0, u.aim * -7.0, 0)
 		_angles[IDX["head"]] += Vector3(0, u.aim * -10.0, sway_aim * 0.3)
 		_root_off.y -= 0.025
@@ -349,7 +412,10 @@ func _apply_pose(now: float) -> void:
 	if is_instance_valid(gun):
 		gun.visible = true
 		# the weapon rides in the right hand and points where the soldier faces
-		var hand: Vector3 = _xf[IDX["hand_r"]].origin
+		var one_arm: bool = aiming and u.arm_hurt >= 0.5
+		var holding: String = "hand_l" if (one_arm and u.arm_side == "r") else "hand_r"
+		var side: float = 1.0 if holding == "hand_l" else -1.0
+		var hand: Vector3 = _xf[IDX[holding]].origin
 		var low: float = 0.0 if aiming else 0.04
 		var tilt: float = -0.12 if aiming else -0.30
 		var kick: float = 0.0
@@ -357,7 +423,7 @@ func _apply_pose(now: float) -> void:
 			kick = u.muzzle_t / 0.055 * 0.03
 		gun.transform = Transform3D(
 			Basis.from_euler(Vector3(tilt, 0.0, 0.0)),
-			hand + Vector3(-0.03, 0.05 - low, -0.10 + kick))
+			hand + Vector3(0.03 * side, 0.04 - low, -0.06 + kick))
 
 # ---------------------------------------------------------------- forward kinematics
 

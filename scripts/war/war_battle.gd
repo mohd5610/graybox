@@ -23,6 +23,7 @@ var map
 var avatar
 var camera: Camera3D
 var views: Dictionary = {}
+var _gun_voices := 0
 var selected: Array = []
 
 var paused = false
@@ -115,6 +116,7 @@ func _build_camera() -> void:
 # ---------------------------------------------------------------- loop
 
 func _process(delta: float) -> void:
+	_gun_voices = 0
 	if not _active:
 		return
 	_update_camera_input(delta)
@@ -451,6 +453,17 @@ func apply_order(order: String) -> void:
 func _on_fired(unit, muzzle_pos: Vector3, dirs: Array, weapon: Dictionary) -> void:
 	var dir: Vector3 = dirs[0] if dirs.size() > 0 else Vector3.FORWARD
 	fx.muzzle(muzzle_pos, dir, 1.0 if unit.key != "shotgun_soldier" else 1.5)
+	# gunfire: a few voices a frame, quieter with distance, so a big firefight
+	# never floods the audio mixer
+	if _gun_voices < 3 and camera != null:
+		var d: float = camera.global_position.distance_to(muzzle_pos)
+		if d < 48.0:
+			_gun_voices += 1
+			var vol: float = -4.0 - clampf(d * 0.55, 0.0, 24.0)
+			var pch: float = randf_range(0.92, 1.06)
+			if unit.key == "shotgun_soldier":
+				pch *= 0.82
+			FX.play("shot", vol, pch)
 
 func _on_bullet_hit(unit, zone: String, point: Vector3, dir: Vector3, _damage: float, _lethal: bool) -> void:
 	var v = views.get(unit.id)
@@ -461,6 +474,9 @@ func _on_bullet_hit(unit, zone: String, point: Vector3, dir: Vector3, _damage: f
 		part = "head"
 	elif zone == "legs":
 		part = "thigh_l" if fmod(point.x * 7.0, 2.0) < 1.0 else "thigh_r"
+	elif zone == "arm":
+		var lat: float = (point.x - unit.pos.x) * cos(unit.yaw) - (point.z - unit.pos.z) * sin(unit.yaw)
+		part = "upperarm_r" if lat > 0.0 else "upperarm_l"
 	v.add_wound(part, point, dir)
 	fx.blood_burst(point, dir, 6 if zone == "head" else 4)
 	if zone == "head":

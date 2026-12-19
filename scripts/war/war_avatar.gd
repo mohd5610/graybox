@@ -26,6 +26,15 @@ class Body:
 	var fall_dir = Vector3.FORWARD
 	var corpse_slot = -1
 	var death_style = 0
+	# the view reads wounds and posture; the avatar just stays whole
+	var hits = 0
+	var arm_hits = 0
+	var leg_hits = 0
+	var arm_hurt = 0.0
+	var leg_hurt = 0.0
+	var arm_side = "r"
+	var wounded = false
+	var crouch = 0.0
 
 var body
 var view

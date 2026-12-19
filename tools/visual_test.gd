@@ -34,6 +34,12 @@ func _ready() -> void:
 			await _war(true)
 		"soldier":
 			await _soldier()
+		"akm":
+			await _akm()
+		"wounded":
+			await _wounded()
+		"poses":
+			await _poses()
 		"hud":
 			await _hud()
 		"click":
@@ -198,6 +204,138 @@ func _soldier() -> void:
 	battle.debug_camera(Vector3(1.8, 1.0, -0.5), 4.0, 0.2, -0.4)
 	await _settle(3)
 	await _shot("09_wounds")
+
+## The rifle model and how a soldier holds it, from three angles.
+func _akm() -> void:
+	main._start_war()
+	await _settle(3)
+	var battle = main.war_mode
+	battle.hud.visible = false
+	battle.sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 0), 1)
+	battle.debug_simulate(0.4)
+	battle.debug_camera(Vector3(0, 1.1, 0), 2.6, 0.12, -1.45)
+	await _settle(4)
+	await _shot("20_akm_side")
+	battle.debug_camera(Vector3(0, 1.2, 0), 2.4, 0.1, -0.1)
+	await _settle(4)
+	await _shot("21_akm_front")
+	battle.debug_camera(Vector3(0, 1.3, 0), 2.2, 0.3, 2.2)
+	await _settle(4)
+	await _shot("22_akm_back")
+	# shouldered and firing at something down range
+	battle.sim.spawn("ak47_soldier", "red", "defend", Vector3(0, 0, -16), 1)
+	battle.debug_simulate(0.9)
+	battle.debug_camera(Vector3(0, 1.15, 0), 3.8, 0.12, -1.4)
+	await _settle(4)
+	await _shot("25_akm_aim")
+
+## Wounded poses: crouched behind cover, one arm out of action, limping.
+func _wounded() -> void:
+	main._start_war()
+	await _settle(3)
+	var battle = main.war_mode
+	battle.hud.visible = false
+	battle.sim.spawn("ak47_soldier", "blue", "defend", Vector3(-1.2, 0, 0), 1)
+	battle.sim.spawn("ak47_soldier", "red", "defend", Vector3(9.0, 0, 0), 1)
+	battle.debug_simulate(0.3)
+	for u in battle.sim.units:
+		var w: Dictionary = u.weapon.duplicate()
+		w.damage = 0.0
+		u.weapon = w
+	var a = battle.sim.units[0]
+	a.hits = 4
+	a.wounded = true
+	a.arm_hits = 1
+	a.arm_hurt = 1.0
+	a.arm_side = "r"
+	var b = battle.sim.units[1]
+	b.hits = 4
+	b.wounded = true
+	b.leg_hits = 2
+	b.leg_hurt = 1.0
+	battle.debug_simulate(1.6)
+	battle.debug_camera(Vector3(4.0, 1.0, 0), 6.5, 0.2, -1.55)
+	await _settle(4)
+	await _shot("23_wounded_cover")
+	battle.debug_camera(Vector3(a.pos.x, 1.0, a.pos.z), 3.2, 0.12, -1.4)
+	await _settle(4)
+	await _shot("24_wounded_akm")
+	battle.debug_camera(Vector3(b.pos.x, 1.0, 0), 3.4, 0.12, -0.6)
+	await _settle(4)
+	await _shot("26_wounded_leg")
+
+## Deterministic pose sheet: one soldier, no simulation, camera fixed.
+class Stub:
+	var team = "blue"
+	var key = "ak47_soldier"
+	var seed = 0.0
+	var anim_t = 0.0
+	var walk = 0.0
+	var target = null
+	var muzzle_t = 0.0
+	var dead = false
+	var death_t = 0.0
+	var hit_t = -10.0
+	var hit_dir = Vector3.ZERO
+	var yaw = 0.0
+	var prev_yaw = 0.0
+	var pos = Vector3.ZERO
+	var prev_pos = Vector3.ZERO
+	var aim = 0.0
+	var fall_dir = Vector3.FORWARD
+	var corpse_slot = -1
+	var death_style = 0
+	var ragdolled = false
+	var hits = 0
+	var arm_hits = 0
+	var leg_hits = 0
+	var arm_hurt = 0.0
+	var leg_hurt = 0.0
+	var arm_side = "r"
+	var wounded = false
+	var crouch = 0.0
+
+func _poses() -> void:
+	main._start_war()
+	await _settle(3)
+	var battle = main.war_mode
+	battle.hud.visible = false
+	battle.avatar.visible = false
+	var shot_list := [
+		# crouch, arm_hurt, leg_hurt, walk, name
+		[0.0, 0.0, 0.0, 0.0, "30_pose_stand_aim"],
+		[1.0, 0.0, 0.0, 0.0, "31_pose_crouch_aim"],
+		[1.0, 1.0, 0.0, 0.0, "32_pose_one_arm"],
+		[0.0, 0.0, 1.0, 1.0, "33_pose_limp"],
+		[0.5, 0.0, 0.6, 0.0, "34_pose_leg_hit_ready"],
+	]
+	for spec in shot_list:
+		for c in battle.get_children():
+			if String(c.name).begins_with("PoseView"):
+				c.free()
+		var v = load("res://scripts/war/war_soldier_view.gd").new()
+		v.name = "PoseView"
+		var st = Stub.new()
+		st.target = battle.sim.units[0] if battle.sim.units.size() > 0 else null
+		if st.target == null:
+			# any object works: the view only checks for null
+			st.target = st
+		st.walk = spec[3]
+		st.crouch = spec[0]
+		st.arm_hurt = spec[1]
+		st.arm_side = "r"
+		st.leg_hurt = spec[2]
+		st.anim_t = 1.0
+		st.pos = Vector3(0, 0, 0)
+		st.prev_pos = Vector3(0, 0, 0)
+		st.yaw = 0.0
+		st.prev_yaw = 0.0
+		battle.add_child(v)
+		v.setup(st)
+		v.sync(1.0, 5.0, false, 1.0)
+		battle.debug_camera(Vector3(0, 1.0, 0), 3.0, 0.1, -1.45)
+		await _settle(4)
+		await _shot(spec[4])
 
 func _settle(n: int) -> void:
 	for i in n:
