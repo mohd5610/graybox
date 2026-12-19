@@ -161,6 +161,13 @@ its target, sidestepping when it walks into a wall. Defending soldiers do not
 do this: hold position means hold position, so a defended position has to be
 flushed out the hard way.
 
+Every hit also punches a hole in the body you can actually see. The hole is a
+round dark core with a bruised red ring around it and, on a torso or thigh, a
+short run of blood below it, all projected onto the surface of the part that
+was hit so it sits on the mesh instead of floating or hiding behind the vest.
+Each soldier keeps its last few holes, oldest recycled first, so a long fight
+does not pile up meshes.
+
 Hits now read by the part they land on in the view as well as the sim: a head
 hit snaps the head back, an arm hit flails that arm and breaks the grip, a leg
 hit buckles the knee. Reloading, crouching, crawling, limping and firing

@@ -127,7 +127,7 @@ func blood_burst(pos: Vector3, dir: Vector3, amount: int, power = 1.0) -> void:
 			"vel": v,
 			"life": _rng.randf_range(0.35, 0.8),
 			"age": 0.0,
-			"size": _rng.randf_range(0.035, 0.085),
+			"size": _rng.randf_range(0.012, 0.032),
 			"rest": false,
 		})
 
@@ -141,7 +141,7 @@ func blood_mist(pos: Vector3, dir: Vector3) -> void:
 			"vel": (dir.normalized() + spread).normalized() * _rng.randf_range(0.6, 1.6),
 			"life": _rng.randf_range(0.5, 0.9),
 			"age": 0.0,
-			"size": _rng.randf_range(0.09, 0.16),
+			"size": _rng.randf_range(0.04, 0.075),
 			"rest": true,
 		})
 
@@ -177,7 +177,7 @@ func wall_hit(pos: Vector3, normal: Vector3) -> void:
 			"vel": (n + sp * 0.5).normalized() * _rng.randf_range(0.5, 1.4),
 			"life": _rng.randf_range(0.2, 0.4),
 			"age": 0.0,
-			"size": _rng.randf_range(0.02, 0.045),
+			"size": _rng.randf_range(0.012, 0.028),
 			"rest": true,
 		})
 

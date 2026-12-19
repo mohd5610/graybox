@@ -38,6 +38,8 @@ func _ready() -> void:
 			await _akm()
 		"wounded":
 			await _wounded()
+		"wounds":
+			await _wounds()
 		"poses":
 			await _poses()
 		"hud":
@@ -303,6 +305,37 @@ class Stub:
 	var role = "assault"
 	var bound_t = 0.0
 	var bound_move = true
+
+## Bullet holes punched straight into a standing soldier, seen up close from
+## the front and the side, with no simulation involved.
+func _wounds() -> void:
+	main._start_war()
+	await _settle(3)
+	var battle = main.war_mode
+	battle.hud.visible = false
+	battle.avatar.visible = false
+	battle.sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 0), 1)
+	battle.debug_simulate(0.4)
+	var u = battle.sim.units[0]
+	var v = battle.views.get(u.id)
+	if v == null:
+		print("WOUNDS no view")
+		return
+	# aim the body at a known heading so the wounds land on the camera side
+	u.yaw = 0.0
+	v.sync(1.0, 3.0, false, 1.0)
+	await _settle(2)
+	var dirs = [Vector3(0, 0, 1), Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1)]
+	var pts = [Vector3(0.02, 1.26, 0.16), Vector3(-0.03, 1.18, 0.16), Vector3(0.16, 1.22, 0.02), Vector3(-0.16, 1.24, 0.02), Vector3(0.04, 1.66, 0.12)]
+	var names = ["torso", "torso", "upperarm_r", "upperarm_l", "head"]
+	for i in pts.size():
+		v.add_wound(names[i], pts[i], dirs[i])
+	battle.debug_camera(Vector3(0, 1.3, 0), 1.9, 0.16, 0.0)
+	await _settle(4)
+	await _shot("40_wounds_front")
+	battle.debug_camera(Vector3(0, 1.25, 0), 1.7, 0.2, -0.9)
+	await _settle(4)
+	await _shot("41_wounds_side")
 
 func _poses() -> void:
 	main._start_war()

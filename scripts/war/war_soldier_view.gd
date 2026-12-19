@@ -29,6 +29,7 @@ static var _piv = PackedVector3Array()       # joint pivot per part
 static var _size = PackedVector3Array()
 static var _hip = Vector3.ZERO
 static var _mats = {}
+static var _hole: ImageTexture = null
 
 var unit                              # sim unit
 var parts: Array[MeshInstance3D] = []
@@ -45,7 +46,7 @@ var _wounds: Array = []
 var _last_pose_t = -1.0
 var _pose_interval = 0.0
 
-const WOUND_CAP = 6
+const WOUND_CAP = 12
 
 # ---------------------------------------------------------------- shared data
 
@@ -124,15 +125,48 @@ static func _mat_dark() -> StandardMaterial3D:
 		_mats["dark"] = m
 	return _mats["dark"]
 
+## Round, soft-edged alpha used for both the hole and the bruise around it, so
+## a bullet hole reads as a hole instead of a square patch.
+static func _hole_tex() -> ImageTexture:
+	if _hole != null:
+		return _hole
+	var n := 32
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	for y in n:
+		for x in n:
+			var u := (float(x) + 0.5) / float(n) * 2.0 - 1.0
+			var v := (float(y) + 0.5) / float(n) * 2.0 - 1.0
+			var d: float = sqrt(u * u + v * v)
+			var a: float = clampf((1.0 - d) * 5.0, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1, 1, 1, a))
+	_hole = ImageTexture.create_from_image(img)
+	return _hole
+
 static func _mat_wound() -> StandardMaterial3D:
 	if not _mats.has("wound"):
 		var m = StandardMaterial3D.new()
-		m.albedo_color = Color(0.24, 0.025, 0.02)
-		m.roughness = 0.35
-		m.metallic_specular = 0.65
+		# nearly black so a hole reads on a bright blue or red uniform
+		m.albedo_color = Color(0.035, 0.008, 0.006)
+		m.roughness = 0.55
+		m.metallic_specular = 0.4
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_texture = _hole_tex()
 		_mats["wound"] = m
 	return _mats["wound"]
+
+static func _mat_blood_stain() -> StandardMaterial3D:
+	if not _mats.has("stain"):
+		var m = StandardMaterial3D.new()
+		m.albedo_color = Color(0.30, 0.016, 0.014)
+		m.roughness = 0.28
+		m.metallic_specular = 0.7
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.albedo_color.a = 0.72
+		m.albedo_texture = _hole_tex()
+		_mats["stain"] = m
+	return _mats["stain"]
 
 # ---------------------------------------------------------------- build
 
@@ -505,6 +539,9 @@ func _solve_and_apply() -> void:
 # ---------------------------------------------------------------- wounds
 
 ## Punch a bullet hole into the body at `world_point`, facing `dir`.
+## The hole is three layers on the part itself: a dark core, a bruised ring and
+## a streak of blood running down the body, so it stays readable at gameplay
+## distance instead of being a two-pixel smudge.
 func add_wound(part_name: String, world_point: Vector3, dir: Vector3) -> void:
 	if not IDX.has(part_name):
 		return
@@ -512,24 +549,81 @@ func add_wound(part_name: String, world_point: Vector3, dir: Vector3) -> void:
 	var part: MeshInstance3D = parts[idx]
 	if part == null:
 		return
-	var local: Vector3 = part.transform.affine_inverse() * world_point
-	var w = MeshInstance3D.new()
-	var q = QuadMesh.new()
-	var s = randf_range(0.055, 0.085)
-	q.size = Vector2(s, s)
-	w.mesh = q
-	w.material_override = _mat_wound()
-	w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	# orient the hole to the surface the bullet came from
+	var inv: Transform3D = part.transform.affine_inverse()
+	var local: Vector3 = inv * world_point
+	# outward surface normal, in the part's own space
 	var n: Vector3 = part.transform.basis.inverse() * -dir
 	if n.length() < 0.01:
 		n = Vector3.FORWARD
 	n = n.normalized()
-	var up = Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
-	w.transform = Transform3D(Basis.looking_at(-n, up), local + n * 0.012)
-	part.add_child(w)
-	_wounds.append(w)
+	# A shot is reported against the body capsule, not the mesh, so the raw
+	# point can sit inside the limb or behind the vest. Project it onto the
+	# surface of the part along the shot direction and lift it clear, so the
+	# hole is always on the outside where it can be seen.
+	local = _surface_point(part, local, n)
+	var s := randf_range(0.05, 0.07)
+	_wound_layer(part, local + n * 0.016, n, Vector2(s, s), _mat_wound())
+	_wound_layer(part, local + n * 0.010, n, Vector2(s * 1.9, s * 1.9), _mat_blood_stain())
+	# blood runs down from the hole; the world down vector projected onto the
+	# part surface gives the streak direction
+	# blood only runs on the big parts; on a forearm or a head a streak just
+	# adds meshes nobody can see
+	var big: bool = part_name == "torso" or part_name == "thigh_l" or part_name == "thigh_r"
+	var down_world := Vector3.DOWN
+	var down: Vector3 = part.transform.basis.inverse() * down_world
+	down = (down - n * down.dot(n))
+	if big and down.length() > 0.05:
+		down = down.normalized()
+		# two narrowing segments read as a run of blood rather than a painted bar
+		var run := s * 0.62
+		var at: Vector3 = local + n * 0.008 + down * (s * 0.9)
+		for seg in 2:
+			var w := MeshInstance3D.new()
+			var sq := QuadMesh.new()
+			var wide: float = s * (0.8 if seg == 0 else 0.55)
+			sq.size = Vector2(wide, run)
+			w.mesh = sq
+			w.material_override = _mat_blood_stain()
+			w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			w.transform = Transform3D(Basis.looking_at(-n, -down), at)
+			part.add_child(w)
+			_wounds.append(w)
+			at += down * run
 	while _wounds.size() > WOUND_CAP:
 		var old = _wounds.pop_front()
 		if is_instance_valid(old):
 			old.queue_free()
+
+## Push a point in part space out to the part's surface along `n`.
+func _surface_point(part: MeshInstance3D, at: Vector3, n: Vector3) -> Vector3:
+	var box: AABB = part.get_aabb()
+	var half: Vector3 = box.size * 0.5
+	var c: Vector3 = box.get_center()
+	var rel: Vector3 = at - c
+	var tang: Vector3 = rel - n * rel.dot(n)
+	for a in 3:
+		tang[a] = clampf(tang[a], -half[a] * 0.82, half[a] * 0.82)
+	# how far the box surface is from the centre along n
+	var reach := INF
+	for a in 3:
+		if absf(n[a]) > 0.0001:
+			reach = minf(reach, half[a] / absf(n[a]))
+	if reach == INF:
+		reach = 0.0
+	# lift just enough to clear the shell; a fat limb does not need the same
+	# clearance as the torso, and too much makes the hole look like it floats
+	var lift: float = clampf(0.006 + reach * 0.09, 0.008, 0.024)
+	return c + tang + n * (reach + lift)
+
+func _wound_layer(parent: Node3D, at: Vector3, n: Vector3, size: Vector2, mat: Material) -> void:
+	var w = MeshInstance3D.new()
+	var q = QuadMesh.new()
+	q.size = size
+	w.mesh = q
+	w.material_override = mat
+	w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var up = Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT
+	w.transform = Transform3D(Basis.looking_at(-n, up), at)
+	parent.add_child(w)
+	_wounds.append(w)
+
