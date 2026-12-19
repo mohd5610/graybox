@@ -112,6 +112,8 @@ func _emissive(c: Color) -> StandardMaterial3D:
 	var m = _flat(c)
 	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	# a soft radial mask: without it the muzzle flash is a hard white square
+	m.albedo_texture = _soft_disc_tex()
 	return m
 
 # ---------------------------------------------------------------- emission

@@ -129,11 +129,27 @@ takes the arm rather than the chest, and the sim remembers which arm it was.
   fire from behind the block.
 
 Soldiers carry a real AKM model rather than a box: correct 0.89 m length,
-muzzle at the barrel, magazine and stock where they belong, held in the right
-hand and shouldered when aiming. The model is only attached within 24 m of the
+muzzle at the barrel, magazine and stock where they belong. The rifle is
+finished in white -- bone-white furniture and a cool white metal receiver --
+so it reads against both team colours at a distance.
+
+The rifle is held, not glued to the hip. Each soldier places the weapon in its
+chest frame and then solves a two-bone IK chain for both arms, so the right
+glove closes on the pistol grip and the left glove wraps the handguard, with
+elbows bent naturally. The pose blends between a low ready carry and a
+shouldered aim, dips and rises with breathing, and kicks back with each shot.
+A one-armed hit breaks the foregrip and the rifle keeps firing from the hip
+with the hurt arm hanging. Gloves are dark leather rather than bare skin.
+
+The soldier itself is a fitted kit instead of slabs: a rounded helmet shell
+with brim and night-vision mount, a plate carrier with pouches and shoulder
+straps, a belt with buckle, shoulder pads on both upper arms and knee pads on
+both shins, all merged into single meshes per piece so the cost stays flat.
+Bodies stay blue or red by team. The model is only attached within 24 m of the
 camera and drops back to the cheap box beyond 31 m, so 100+ soldiers stay
 affordable. Gunfire is played through the shared sound pool with a few voices
-per frame, quieter with distance and pitched down for the shotgun.
+per frame, quieter with distance and pitched down for the shotgun, and the
+muzzle flash is a soft radial glow rather than a hard square.
 
 ### Ammo, roles and squad movement
 

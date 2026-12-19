@@ -8,6 +8,18 @@ const AKM_SCENE = preload("res://assets/akm/akm.fbx")
 const AKM_SCALE = 1.0
 const PARTS_DIR = "res://assets/rthro/parts/"
 
+## The rifle lives in the chest's frame, so it shoulders, breathes and recoils
+## with the body. Positions are in the body's rest space (world units, metres).
+const RIFLE_AIM_POS = Vector3(-0.116, 1.377, -0.202)
+const RIFLE_AIM_ROT = Vector3(-3.0, 4.0, -7.0)
+const RIFLE_LOW_POS = Vector3(-0.128, 1.268, -0.196)
+const RIFLE_LOW_ROT = Vector3(-24.0, 12.0, -16.0)
+## Grip and support points in rifle space: -Z points at the muzzle.
+const GRIP_POINT = Vector3(0.0, -0.070, 0.012)
+const FORE_POINT = Vector3(0.0, -0.020, -0.205)
+const MAG_POINT = Vector3(0.002, -0.165, -0.028)
+
+
 const ORDER = [
 	"pelvis", "torso", "head",
 	"upperarm_l", "forearm_l", "hand_l", "upperarm_r", "forearm_r", "hand_r",
@@ -108,6 +120,36 @@ static func _mat_gear(team: String) -> StandardMaterial3D:
 		_mats[key] = m
 	return _mats[key]
 
+## White-painted rifle. The AKM's surfaces are named after their texture set,
+## so the furniture (stock and handguard) gets a slightly warmer, matte white
+## and the steel gets a cooler, glossier white: a painted rifle, not a plastic
+## one. Both stay bright so the weapon reads against the gray map.
+static func _mat_gun_white(kind: String) -> StandardMaterial3D:
+	var key = "gunwhite_" + kind
+	if not _mats.has(key):
+		var m = StandardMaterial3D.new()
+		if kind == "wood":
+			m.albedo_color = Color(0.93, 0.92, 0.89)
+			m.roughness = 0.66
+			m.metallic = 0.0
+			m.metallic_specular = 0.28
+		else:
+			m.albedo_color = Color(0.90, 0.92, 0.95)
+			m.roughness = 0.34
+			m.metallic = 0.38
+			m.metallic_specular = 0.65
+		_mats[key] = m
+	return _mats[key]
+
+static func _mat_glove() -> StandardMaterial3D:
+	if not _mats.has("glove"):
+		var m = StandardMaterial3D.new()
+		m.albedo_color = Color(0.10, 0.10, 0.11)
+		m.roughness = 0.78
+		m.metallic_specular = 0.2
+		_mats["glove"] = m
+	return _mats["glove"]
+
 static func _mat_skin() -> StandardMaterial3D:
 	if not _mats.has("skin"):
 		var m = StandardMaterial3D.new()
@@ -145,10 +187,11 @@ static func _hole_tex() -> ImageTexture:
 static func _mat_wound() -> StandardMaterial3D:
 	if not _mats.has("wound"):
 		var m = StandardMaterial3D.new()
-		# nearly black so a hole reads on a bright blue or red uniform
+		# nearly black so a hole reads on a bright blue or red uniform, and
+		# matte so a light cannot turn it into a white glint
 		m.albedo_color = Color(0.035, 0.008, 0.006)
-		m.roughness = 0.55
-		m.metallic_specular = 0.4
+		m.roughness = 0.85
+		m.metallic_specular = 0.04
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.albedo_texture = _hole_tex()
@@ -159,8 +202,8 @@ static func _mat_blood_stain() -> StandardMaterial3D:
 	if not _mats.has("stain"):
 		var m = StandardMaterial3D.new()
 		m.albedo_color = Color(0.30, 0.016, 0.014)
-		m.roughness = 0.28
-		m.metallic_specular = 0.7
+		m.roughness = 0.62
+		m.metallic_specular = 0.18
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.albedo_color.a = 0.72
@@ -190,7 +233,8 @@ func setup(u) -> void:
 		if n == "head":
 			mi.material_override = _mat_skin()
 		elif n == "hand_l" or n == "hand_r":
-			mi.material_override = _mat_skin()
+			# gloves: bare mannequin hands are the biggest "dummy" tell
+			mi.material_override = _mat_glove()
 		elif n.begins_with("thigh") or n.begins_with("shin"):
 			mi.material_override = gear_mat
 		elif n.begins_with("foot"):
@@ -200,40 +244,30 @@ func setup(u) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		add_child(mi)
 		parts.append(mi)
-	# helmet + vest so the silhouette reads as a soldier, not a mannequin
-	var helmet = MeshInstance3D.new()
-	var hm = BoxMesh.new()
-	hm.size = Vector3(_size[2].x * 1.14, _size[2].y * 0.62, _size[2].z * 1.12)
-	helmet.mesh = hm
-	helmet.material_override = gear_mat
-	helmet.position = Vector3(0, _size[2].y * 0.30, 0.004)
-	parts[IDX["head"]].add_child(helmet)
-	var torso_size = _size[IDX["torso"]]
-	var vest = MeshInstance3D.new()
-	var vm = BoxMesh.new()
-	vm.size = Vector3(torso_size.x * 1.06, torso_size.y * 0.52, torso_size.z * 1.08)
-	vest.mesh = vm
-	vest.material_override = gear_mat
-	vest.position = Vector3(0, torso_size.y * 0.02, 0)
-	parts[IDX["torso"]].add_child(vest)
+	_build_gear(gear_mat)
 
-	# rifle / shotgun
+	# rifle / shotgun: a plain stand-in the pose code carries, replaced by the
+	# real AKM model up close for the AK soldier
 	gun = MeshInstance3D.new()
 	var gm = BoxMesh.new()
 	var is_shotgun: bool = u.key == "shotgun_soldier"
-	gm.size = Vector3(0.075, 0.1, 0.62 if is_shotgun else 0.86)
+	if is_shotgun:
+		gm.size = Vector3(0.075, 0.1, 0.62)
+	else:
+		# the box spans the same length as the model so the far LOD still reads
+		gm.size = Vector3(0.062, 0.085, 0.80)
 	gun.mesh = gm
 	gun_mesh = gm
-	gun.material_override = _mat_dark()
+	gun.material_override = _mat_gun_white("metal") if not is_shotgun else _mat_dark()
 	gun.position = Vector3(0.16, 1.3, -0.3)
 	gun.rotation = Vector3(0, 0, 0)
 	add_child(gun)
 	# magazine block for silhouette
 	var mag = MeshInstance3D.new()
 	var mm = BoxMesh.new()
-	mm.size = Vector3(0.05, 0.16, 0.1)
+	mm.size = Vector3(0.05, 0.16, 0.1) if is_shotgun else Vector3(0.044, 0.15, 0.085)
 	mag.mesh = mm
-	mag.material_override = _mat_dark()
+	mag.material_override = _mat_dark() if is_shotgun else _mat_gun_white("metal")
 	mag.position = Vector3(0, -0.1, 0.05)
 	gun.add_child(mag)
 
@@ -260,6 +294,115 @@ func setup(u) -> void:
 func set_selected(on: bool) -> void:
 	if is_instance_valid(selected_ring):
 		selected_ring.visible = on and not dead_shown
+
+# ---------------------------------------------------------------- gear
+
+## Bake several primitives into one mesh so a dressed soldier still costs only
+## a handful of draw calls.
+static func _merged(items: Array) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for it in items:
+		var m: Mesh = it[0]
+		var xf: Transform3D = it[1]
+		st.append_from(m, 0, xf)
+	return st.commit()
+
+## Helmet, plate carrier, belt, shoulder pads and knee pads, all sized from the
+## body parts themselves so the kit sits on the mannequin instead of floating
+## around it.
+func _build_gear(gear_mat: Material) -> void:
+	var hw: float = _size[IDX["head"]].x
+	var hh: float = _size[IDX["head"]].y
+	var hd: float = _size[IDX["head"]].z
+	# --- helmet: a rounded shell with a brim and a night-vision mount
+	var shell := SphereMesh.new()
+	shell.radius = hw * 0.60
+	shell.height = hh * 0.76
+	shell.radial_segments = 14
+	shell.rings = 8
+	var brim := BoxMesh.new()
+	brim.size = Vector3(hw * 1.02, 0.016, hd * 0.26)
+	var nvg := BoxMesh.new()
+	nvg.size = Vector3(0.026, 0.024, 0.030)
+	var helmet := MeshInstance3D.new()
+	helmet.mesh = _merged([
+		[shell, Transform3D(Basis.IDENTITY, Vector3(0, hh * 0.26, 0.006))],
+		[brim, Transform3D(Basis.IDENTITY, Vector3(0, hh * 0.10, -hd * 0.40))],
+		[nvg, Transform3D(Basis.IDENTITY, Vector3(0, hh * 0.33, -hd * 0.36))],
+	])
+	helmet.material_override = gear_mat
+	helmet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	parts[IDX["head"]].add_child(helmet)
+	# --- plate carrier: chest plate, three pouches, two shoulder straps
+	var tw: float = _size[IDX["torso"]].x
+	var th: float = _size[IDX["torso"]].y
+	var td: float = _size[IDX["torso"]].z
+	var plate := BoxMesh.new()
+	plate.size = Vector3(tw * 0.80, th * 0.42, td * 0.98)
+	var pouch := BoxMesh.new()
+	pouch.size = Vector3(tw * 0.17, th * 0.13, td * 0.16)
+	var strap := BoxMesh.new()
+	strap.size = Vector3(tw * 0.11, th * 0.14, td * 0.90)
+	var carrier := MeshInstance3D.new()
+	carrier.mesh = _merged([
+		[plate, Transform3D(Basis.IDENTITY, Vector3(0, th * 0.08, 0))],
+		[pouch, Transform3D(Basis.IDENTITY, Vector3(-tw * 0.24, th * 0.02, -td * 0.52))],
+		[pouch, Transform3D(Basis.IDENTITY, Vector3(0.0, th * 0.02, -td * 0.53))],
+		[pouch, Transform3D(Basis.IDENTITY, Vector3(tw * 0.24, th * 0.02, -td * 0.52))],
+		[strap, Transform3D(Basis.IDENTITY, Vector3(-tw * 0.30, th * 0.32, 0))],
+		[strap, Transform3D(Basis.IDENTITY, Vector3(tw * 0.30, th * 0.32, 0))],
+	])
+	carrier.material_override = gear_mat
+	carrier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	parts[IDX["torso"]].add_child(carrier)
+	# --- belt with a buckle
+	var pw: float = _size[IDX["pelvis"]].x
+	var ph: float = _size[IDX["pelvis"]].y
+	var pd: float = _size[IDX["pelvis"]].z
+	var band := BoxMesh.new()
+	band.size = Vector3(pw * 0.99, 0.050, pd * 0.99)
+	var buckle := BoxMesh.new()
+	buckle.size = Vector3(0.048, 0.038, 0.014)
+	var belt := MeshInstance3D.new()
+	belt.mesh = _merged([
+		[band, Transform3D(Basis.IDENTITY, Vector3(0, ph * 0.40, 0))],
+		[buckle, Transform3D(Basis.IDENTITY, Vector3(0, ph * 0.40, -pd * 0.50))],
+	])
+	belt.material_override = _mat_dark()
+	belt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	parts[IDX["pelvis"]].add_child(belt)
+	# --- shoulder pads and knee pads
+	var uw: float = _size[IDX["upperarm_r"]].x
+	var uh: float = _size[IDX["upperarm_r"]].y
+	var ud: float = _size[IDX["upperarm_r"]].z
+	var pad := BoxMesh.new()
+	pad.size = Vector3(uw * 0.82, uh * 0.14, ud * 0.78)
+	var pad_mi := MeshInstance3D.new()
+	pad_mi.mesh = pad
+	pad_mi.material_override = gear_mat
+	pad_mi.position = Vector3(0, uh * 0.32, 0)
+	parts[IDX["upperarm_l"]].add_child(pad_mi)
+	var pad_r := MeshInstance3D.new()
+	pad_r.mesh = pad
+	pad_r.material_override = gear_mat
+	pad_r.position = Vector3(0, uh * 0.32, 0)
+	parts[IDX["upperarm_r"]].add_child(pad_r)
+	var sw: float = _size[IDX["shin_r"]].x
+	var sh: float = _size[IDX["shin_r"]].y
+	var sd: float = _size[IDX["shin_r"]].z
+	var knee := BoxMesh.new()
+	knee.size = Vector3(sw * 0.86, sh * 0.20, sd * 0.62)
+	var knee_l := MeshInstance3D.new()
+	knee_l.mesh = knee
+	knee_l.material_override = gear_mat
+	knee_l.position = Vector3(0, sh * 0.30, -sd * 0.16)
+	parts[IDX["shin_l"]].add_child(knee_l)
+	var knee_r := MeshInstance3D.new()
+	knee_r.mesh = knee
+	knee_r.material_override = gear_mat
+	knee_r.position = Vector3(0, sh * 0.30, -sd * 0.16)
+	parts[IDX["shin_r"]].add_child(knee_r)
 
 # ---------------------------------------------------------------- animation
 
@@ -305,6 +448,7 @@ func _show_akm(on: bool) -> void:
 		node.scale = Vector3.ONE * AKM_SCALE
 		node.rotation_degrees = Vector3(0, 180, 0)
 		node.position = Vector3(0.0, -0.05, -0.12)
+		_paint_gun_white(node)
 		gun.add_child(node)
 		akm = node
 		gun.mesh = null
@@ -312,6 +456,23 @@ func _show_akm(on: bool) -> void:
 		akm.queue_free()
 		akm = null
 		gun.mesh = gun_mesh
+
+## The rifle is white, so repaint every surface of the model. The AKM names its
+## surfaces after their texture set, which lets the wood furniture stay a warm
+## matte white while the steel reads as painted metal.
+static func _paint_gun_white(root: Node) -> void:
+	for c in root.get_children():
+		if c is MeshInstance3D and (c as MeshInstance3D).mesh != null:
+			var mi := c as MeshInstance3D
+			var kind := "metal"
+			if mi.mesh.get_surface_count() > 0:
+				var sm = mi.mesh.surface_get_material(0)
+				if sm != null:
+					var nm := String(sm.resource_name)
+					if nm == "wStock" or nm == "wHg":
+						kind = "wood"
+			mi.material_override = _mat_gun_white(kind)
+		_paint_gun_white(c)
 
 func _apply_pose(now: float) -> void:
 	var u = unit
@@ -385,57 +546,23 @@ func _apply_pose(now: float) -> void:
 	_root_off.y += breath * 0.0016
 
 	# --- arms
-	# the chest leans forward when crouched; keep the rifle level by taking
-	# that lean back out of the shoulders
+	# arms are solved onto the rifle at the end of the pose, so nothing to do
+	# here beyond keeping the chest leaning into the weapon while aiming
 	var crouch_lean: float = 14.0 * clampf(u.crouch, 0.0, 1.0)
+	var kick: float = 0.0
+	if u.muzzle_t > 0.0:
+		kick = clampf(u.muzzle_t / 0.055, 0.0, 1.4)
 	if aiming:
-		# both hands up on the weapon, rifle shouldered
-		var kick: float = 0.0
-		if u.muzzle_t > 0.0:
-			kick = u.muzzle_t / 0.055 * 5.0
-		var sway_aim: float = sin(t * 1.4 + u.seed) * 0.8
-		if u.arm_hurt >= 0.5:
-			# one arm is done: the good arm holds the rifle alone, the other hangs
-			var bad: String = "l" if u.arm_side == "l" else "r"
-			var good: String = "r" if bad == "l" else "l"
-			var gs: float = -1.0 if good == "r" else 1.0
-			_angles[IDX["upperarm_" + good]] = Vector3(72.0 - kick * 0.8 - crouch_lean, 8.0 * gs, -10.0 * gs)
-			_angles[IDX["forearm_" + good]] = Vector3(46.0 + kick, 0, 0)
-			_angles[IDX["hand_" + good]] = Vector3(0, 0, 8.0 * gs)
-			_angles[IDX["upperarm_" + bad]] = Vector3(6.0, 0, 4.0 * -gs)
-			_angles[IDX["forearm_" + bad]] = Vector3(10.0, 0, 0)
-			_angles[IDX["hand_" + bad]] = Vector3.ZERO
-		else:
-			_angles[IDX["upperarm_r"]] = Vector3(78.0 - kick * 0.8 - crouch_lean, -10.0, -14.0)
-			_angles[IDX["forearm_r"]] = Vector3(38.0 + kick, 0, 0)
-			_angles[IDX["hand_r"]] = Vector3(0, 0, 10.0)
-			_angles[IDX["upperarm_l"]] = Vector3(70.0 - kick * 0.5 - crouch_lean, 14.0, 22.0)
-			_angles[IDX["forearm_l"]] = Vector3(66.0, 0, -18.0)
-			_angles[IDX["hand_l"]] = Vector3(0, 0, 0)
 		_angles[IDX["torso"]] += Vector3(0, u.aim * -7.0, 0)
-		_angles[IDX["head"]] += Vector3(0, u.aim * -10.0, sway_aim * 0.3)
+		_angles[IDX["head"]] += Vector3(0, u.aim * -10.0, sin(t * 1.4 + u.seed) * 0.24)
 		_root_off.y -= 0.025
-	else:
-		var arm_swing: float = sin(phase + PI) * 18.0 * walk
-		_angles[IDX["upperarm_l"]] = Vector3(arm_swing, 0, 6.0)
-		_angles[IDX["upperarm_r"]] = Vector3(-arm_swing, 0, -6.0)
-		_angles[IDX["forearm_l"]] = Vector3(absf(arm_swing) * 0.6 + 6.0, 0, 0)
-		_angles[IDX["forearm_r"]] = Vector3(absf(arm_swing) * 0.6 + 6.0, 0, 0)
 
-	# --- reload: the right hand leaves the grip, works the magazine and the
-	# charging handle while the left hand keeps the rifle up
+	# --- reload: the right hand leaves the grip for the magazine while the left
+	# hand keeps the rifle up; the solver places both hands on those targets
 	if u.reload_t > 0.0:
 		var dur: float = maxf(0.2, u.reload_dur)
 		var p: float = clampf(1.0 - u.reload_t / dur, 0.0, 1.0)
 		var dip: float = sin(clampf(p * 1.1, 0.0, 1.0) * PI)
-		var rack: float = clampf((p - 0.72) / 0.28, 0.0, 1.0)
-		var ratt: float = sin(rack * PI)
-		_angles[IDX["upperarm_l"]] = Vector3(66.0 - 6.0 * dip - crouch_lean, 16.0, 24.0)
-		_angles[IDX["forearm_l"]] = Vector3(74.0 - 4.0 * dip, 0, -20.0)
-		_angles[IDX["hand_l"]] = Vector3(0, 0, 0)
-		_angles[IDX["upperarm_r"]] = Vector3(44.0 + 26.0 * dip - 10.0 * ratt - crouch_lean, -14.0, -16.0)
-		_angles[IDX["forearm_r"]] = Vector3(64.0 - 24.0 * dip + 18.0 * ratt, 0, 0)
-		_angles[IDX["hand_r"]] = Vector3(0, -10.0 * dip, 14.0)
 		_angles[IDX["torso"]] += Vector3(6.0 * dip, 8.0 * dip, 0)
 		_angles[IDX["head"]] += Vector3(14.0 * dip, 6.0 * dip, 0)
 		_root_off.y -= 0.03 * dip
@@ -495,29 +622,84 @@ func _apply_pose(now: float) -> void:
 
 	_solve_and_apply()
 	if is_instance_valid(gun):
-		gun.visible = true
-		# the weapon rides in the right hand and points where the soldier faces
-		var one_arm: bool = aiming and u.arm_hurt >= 0.5
-		var reloading: bool = u.reload_t > 0.0
-		var holding: String = "hand_r"
-		if reloading:
-			holding = "hand_l"
-		elif one_arm and u.arm_side == "r":
-			holding = "hand_l"
-		var side: float = 1.0 if holding == "hand_l" else -1.0
-		var hand: Vector3 = _xf[IDX[holding]].origin
-		var low: float = 0.0 if aiming else 0.04
-		var tilt: float = -0.12 if aiming else -0.30
-		var kick: float = 0.0
-		if u.muzzle_t > 0.0:
-			kick = u.muzzle_t / 0.055 * 0.03
-		var roll: float = 0.0
-		if reloading:
-			var rp: float = clampf(1.0 - u.reload_t / maxf(0.2, u.reload_dur), 0.0, 1.0)
-			roll = 0.55 * sin(clampf(rp * 1.1, 0.0, 1.0) * PI)
-		gun.transform = Transform3D(
-			Basis.from_euler(Vector3(tilt, 0.0, roll)),
-			hand + Vector3(0.03 * side, 0.04 - low, -0.06 + kick))
+		_hold_weapon(aiming, kick)
+		gun.visible = not u.dead and u.crawl <= 0.2
+		_solve_and_apply()
+
+# ---------------------------------------------------------------- weapon hold
+
+## Shoulder the rifle (aiming) or carry it low (walking), then solve both hands
+## onto it. The rifle rides in the chest's frame, so it follows the breathing,
+## the crouch, the flinch and the recoil of the body it is pressed against.
+func _hold_weapon(aiming: bool, kick: float) -> void:
+	var u = unit
+	var w: float = 1.0 if aiming else 0.0
+	var pos: Vector3 = RIFLE_LOW_POS.lerp(RIFLE_AIM_POS, w)
+	var rot_e: Vector3 = RIFLE_LOW_ROT.lerp(RIFLE_AIM_ROT, w)
+	pos.z += 0.018 * kick
+	rot_e.x += 2.6 * kick
+	var b := Basis.from_euler(Vector3(deg_to_rad(rot_e.x), deg_to_rad(rot_e.y), deg_to_rad(rot_e.z)))
+	# the chest's frame maps centred part space, so a rest-space point P sits at
+	# chest_origin + chest_basis * (P - chest_rest)
+	var tq: Transform3D = _xf[IDX["torso"]]
+	gun.transform = Transform3D(tq.basis * b, tq.origin + tq.basis * (pos - _rest[IDX["torso"]]))
+	if u.crawl > 0.2:
+		return
+	var grip: Vector3 = gun.transform * GRIP_POINT
+	var fore: Vector3 = gun.transform * FORE_POINT
+	var magp: Vector3 = gun.transform * MAG_POINT
+	if aiming and u.arm_hurt >= 0.5:
+		# one arm is wrecked: the good hand holds the rifle alone, the other hangs
+		var bad: String = "l" if u.arm_side == "l" else "r"
+		var good: String = "r" if bad == "l" else "l"
+		var gs: float = -1.0 if good == "r" else 1.0
+		_ik_arm(good, grip if good == "r" else fore, Vector3(-0.55 * gs, -0.6, 0.18))
+		_angles[IDX["upperarm_" + bad]] = Vector3(8.0, 0, 5.0 * -gs)
+		_angles[IDX["forearm_" + bad]] = Vector3(14.0, 0, 0)
+		_angles[IDX["hand_" + bad]] = Vector3.ZERO
+		return
+	if u.reload_t > 0.0:
+		_ik_arm("l", fore, Vector3(0.6, -0.42, 0.2))
+		_ik_arm("r", magp, Vector3(-0.6, -0.5, 0.2))
+		return
+	_ik_arm("r", grip, Vector3(-0.6, -0.55, 0.15))
+	_ik_arm("l", fore, Vector3(0.6, -0.45, 0.2))
+
+## Two-bone solver: put the hand of `side` on `target`, with the elbow pushed
+## toward `pole_off`. Cheaper than posing arms by hand and it keeps the grip
+## exact through crouches, flinches and reloads.
+func _ik_arm(side: String, target: Vector3, pole_off: Vector3) -> void:
+	var iu: int = IDX["upperarm_" + side]
+	var ifo: int = IDX["forearm_" + side]
+	var ih: int = IDX["hand_" + side]
+	var shoulder: Vector3 = _xf[iu] * (_piv[iu] - _rest[iu])
+	var u1: Vector3 = _piv[ifo] - _piv[iu]
+	var u2: Vector3 = _rest[ih] - _piv[ifo]
+	var l1: float = u1.length()
+	var l2: float = u2.length()
+	var to_t: Vector3 = target - shoulder
+	var reach: float = clampf(to_t.length(), 0.1, l1 + l2 - 0.004)
+	if to_t.length() < 0.0001:
+		return
+	var dir: Vector3 = to_t.normalized()
+	var cos_a: float = clampf((l1 * l1 + reach * reach - l2 * l2) / (2.0 * l1 * reach), -1.0, 1.0)
+	var bend_angle: float = acos(cos_a)
+	var bend: Vector3 = pole_off - dir * pole_off.dot(dir)
+	if bend.length() < 0.001:
+		bend = dir.cross(Vector3.UP)
+		if bend.length() < 0.001:
+			bend = Vector3.RIGHT
+	bend = bend.normalized()
+	var elbow: Vector3 = shoulder + dir * (cos(bend_angle) * l1) + bend * (sin(bend_angle) * l1)
+	var pb1: Basis = _xf[_parent_idx[iu]].basis
+	var d1: Vector3 = (pb1.inverse() * (elbow - shoulder)).normalized()
+	var q1 := Quaternion(u1.normalized(), d1)
+	_angles[iu] = q1.get_euler() * (180.0 / PI)
+	var pb2: Basis = pb1 * Basis(q1)
+	var d2: Vector3 = (pb2.inverse() * (target - elbow)).normalized()
+	var q2 := Quaternion(u2.normalized(), d2)
+	_angles[ifo] = q2.get_euler() * (180.0 / PI)
+	_angles[ih] = Vector3.ZERO
 
 # ---------------------------------------------------------------- forward kinematics
 
