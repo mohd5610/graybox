@@ -350,14 +350,14 @@ func _apply_pose(now: float) -> void:
 		gun.visible = true
 		# the weapon rides in the right hand and points where the soldier faces
 		var hand: Vector3 = _xf[IDX["hand_r"]].origin
-		var low: float = 0.0 if aiming else 0.10
-		var tilt: float = -0.10 if aiming else -0.55
+		var low: float = 0.0 if aiming else 0.04
+		var tilt: float = -0.12 if aiming else -0.30
 		var kick: float = 0.0
 		if u.muzzle_t > 0.0:
 			kick = u.muzzle_t / 0.055 * 0.03
 		gun.transform = Transform3D(
 			Basis.from_euler(Vector3(tilt, 0.0, 0.0)),
-			hand + Vector3(-0.02, 0.01 - low, -0.14 + kick))
+			hand + Vector3(-0.03, 0.05 - low, -0.10 + kick))
 
 # ---------------------------------------------------------------- forward kinematics
 

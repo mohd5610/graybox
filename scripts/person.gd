@@ -121,6 +121,7 @@ var personality := "normal"         # normal | tough | panicky
 var traits := {"push": 1.0, "knock": 1.0, "kneel": 0.6, "flee": 1.0, "bleed": 1.0, "getup": 1.0, "pain": 1.0}
 var rng := RandomNumberGenerator.new()
 var ai_enabled := false             # wander / flee brain (DummyAI)
+var tint := Color(0, 0, 0, 0)       # alpha > 0 overrides the skin color (team tint)
 var ai                              # DummyAI or null
 var bleed_mult := 1.0               # 0 = wounds don't bleed out (motion benches)
 var floor_acts := true              # false = on the floor always just get up (motion benches)
@@ -232,7 +233,8 @@ func _ready() -> void:
 	add_to_group("people")
 	_skin_mat = StandardMaterial3D.new()
 	var shade := rng.randf_range(-0.07, 0.07)
-	_skin_mat.albedo_color = Color(SKIN_COLOR.r + shade, SKIN_COLOR.g + shade, SKIN_COLOR.b + shade * 0.8)
+	var base := SKIN_COLOR if tint.a <= 0.0 else Color(tint.r, tint.g, tint.b)
+	_skin_mat.albedo_color = Color(base.r + shade, base.g + shade, base.b + shade * 0.8)
 	_skin_mat.roughness = 0.62
 	_skin_mat.metallic_specular = 0.35
 	if _wound_mats.is_empty():

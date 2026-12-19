@@ -11,11 +11,13 @@ const SoldierScript = preload("res://scripts/war/war_soldier_view.gd")
 const FxScript = preload("res://scripts/war/war_fx.gd")
 const AvatarScript = preload("res://scripts/war/war_avatar.gd")
 const HudScript = preload("res://scripts/war/war_hud.gd")
+const CorpseScript = preload("res://scripts/war/war_corpses.gd")
 
 const DT = 1.0 / 60.0
 
 var sim
 var fx
+var corpses
 var hud
 var map
 var avatar
@@ -72,6 +74,10 @@ func setup(game_ui) -> void:
 	add_child(fx)
 	fx.setup()
 
+	corpses = CorpseScript.new()
+	corpses.name = "Corpses"
+	add_child(corpses)
+
 	_build_camera()
 	hud = HudScript.new()
 	add_child(hud)
@@ -112,6 +118,8 @@ func _process(delta: float) -> void:
 	if not _active:
 		return
 	_update_camera_input(delta)
+	if corpses != null and not paused:
+		corpses.step(delta)
 	var steps = 0
 	if not paused and sim.running:
 		_accum += minf(delta, 0.2) * speed
@@ -133,6 +141,8 @@ func _process(delta: float) -> void:
 func _sync_views(just_stepped: bool, alpha = 1.0) -> void:
 	var cam_pos = camera.global_position
 	for u in sim.units:
+		if u.ragdolled:
+			continue
 		var v = views.get(u.id)
 		if v == null:
 			if u.corpse_slot == -2:
@@ -393,11 +403,22 @@ func clear_all() -> void:
 		views.erase(u.id)
 	sim.clear()
 	fx.clear()
+	if corpses != null:
+		corpses.clear()
+	var gore = get_node_or_null("/root/Gore")
+	if gore != null:
+		gore.process_mode = Node.PROCESS_MODE_ALWAYS
 	_accum = 0.0
 	_sync_hud(true)
 
 func toggle_pause() -> void:
 	paused = not paused
+	if corpses != null:
+		corpses.set_paused(paused)
+	# the sandbox gore runs on its own clock; pause has to hold its drops too
+	var gore = get_node_or_null("/root/Gore")
+	if gore != null:
+		gore.process_mode = Node.PROCESS_MODE_DISABLED if paused else Node.PROCESS_MODE_ALWAYS
 	_sync_hud(true)
 
 func set_speed(s: float) -> void:
@@ -450,6 +471,18 @@ func _on_wall_impact(point: Vector3, normal: Vector3) -> void:
 
 func _on_unit_died(unit) -> void:
 	fx.blood_pool(unit.pos, 1.0)
+	if corpses != null and camera != null and corpses.wants(unit.pos, camera.global_position):
+		var dir: Vector3 = unit.fall_dir
+		# The round that killed it: a fifth of deaths take the head, the rest
+		# fold the body around a torso hit.
+		var zone := "head" if randf() < 0.2 else "torso"
+		corpses.spawn(unit.pos, unit.yaw, unit.team, dir, zone, 1.0 + randf() * 0.5)
+		unit.ragdolled = true
+		var old = views.get(unit.id)
+		if old != null:
+			if is_instance_valid(old):
+				old.queue_free()
+			views.erase(unit.id)
 	fx.blood_burst(unit.pos + Vector3(0, 0.9, 0), Vector3(0, 1, 0), 5, 0.6)
 	_sync_hud(true)
 
@@ -484,6 +517,8 @@ func close() -> void:
 	_active = false
 	sim.clear()
 	views.clear()
+	if corpses != null:
+		corpses.clear()
 
 func _draw_select_rect() -> void:
 	if not _select_rect.visible:

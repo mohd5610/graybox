@@ -64,6 +64,7 @@ class Unit:
 	var seed = 0.0
 	var death_style = 0
 	var corpse_slot = -1
+	var ragdolled = false
 
 class Bullet:
 	var pos = Vector3.ZERO

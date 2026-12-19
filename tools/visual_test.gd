@@ -38,6 +38,10 @@ func _ready() -> void:
 			await _hud()
 		"click":
 			await _click_test()
+		"perf":
+			await _perf_test()
+		"death":
+			await _death_test()
 		_:
 			await _shot("01_title")
 			main.game_ui.show_modes()
@@ -48,6 +52,74 @@ func _ready() -> void:
 			await _shot("03_maps")
 			await _war(true)
 	get_tree().quit()
+
+## Close look at the moment of death: ragdoll falls and the gore that comes with it.
+func _death_test() -> void:
+	main._start_war()
+	await _settle(3)
+	var battle = main.war_mode
+	battle.hud.visible = false
+	battle.corpses.enabled = true
+	battle.debug_camera(Vector3(0, 1.1, 0), 9.0, 0.30)
+	battle.sim.spawn("ak47_soldier", "blue", "attack", Vector3(-4.5, 0, 0), 4)
+	battle.sim.spawn("ak47_soldier", "red", "attack", Vector3(0.5, 0, 0), 4)
+	var waited = 0.0
+	while battle.sim.casualties["blue"] + battle.sim.casualties["red"] < 1 and waited < 12.0:
+		battle.debug_simulate(0.1)
+		waited += 0.1
+	await _settle(2)
+	await _shot("15_death_a")
+	await _settle(10)
+	await _shot("15_death_b")
+	await _settle(24)
+	await _shot("15_death_c")
+	battle.debug_simulate(0.4)
+	await _settle(8)
+	await _shot("15_death_d")
+	print("DEATHTEST spawned ", battle.corpses.spawned, " dead ", battle.sim.casualties["blue"] + battle.sim.casualties["red"])
+	# pause must hold the ragdolls exactly where they are
+	var b0 = battle.corpses.bodies[0]["node"] if battle.corpses.bodies.size() > 0 else null
+	if b0 != null:
+		battle.toggle_pause()
+		var p0: Vector3 = b0.parts["torso"].global_position
+		await _settle(30)
+		var p1: Vector3 = b0.parts["torso"].global_position
+		print("DEATHTEST paused_drift ", snappedf(p0.distance_to(p1), 0.0001))
+		battle.toggle_pause()
+		await _settle(12)
+		var p2: Vector3 = b0.parts["torso"].global_position
+		print("DEATHTEST resumed_drift ", snappedf(p0.distance_to(p2), 0.0001))
+
+## Big battle with lots of deaths: checks that ragdoll corpses stay affordable.
+func _perf_test() -> void:
+	main._start_war()
+	await _settle(3)
+	var battle = main.war_mode
+	battle.hud.visible = false
+	battle.debug_camera(Vector3(0, 0, 0), 34.0, 0.95)
+	for i in 5:
+		battle.sim.spawn("ak47_soldier", "blue", "attack", Vector3(-14 + i * 2, 0, 10), 10)
+		battle.sim.spawn("shotgun_soldier", "red", "attack", Vector3(-8 + i * 2, 0, -10), 10)
+	print("PERF units ", battle.sim.alive_count(""))
+	var t0 = Time.get_ticks_msec()
+	await _settle(120)
+	var ms = float(Time.get_ticks_msec() - t0) / 120.0
+	print("PERF ragdoll frame_ms ", snappedf(ms, 0.01), " fps ", Engine.get_frames_per_second())
+	print("PERF corpses ", battle.corpses.alive_bodies(), " spawned ", battle.corpses.spawned)
+	print("PERF dead ", battle.sim.casualties["blue"] + battle.sim.casualties["red"])
+	await _shot("14_perf")
+	# same battle, ragdolls off, for a baseline on the same renderer
+	battle.clear_all()
+	await _settle(4)
+	battle.corpses.enabled = false
+	for i in 5:
+		battle.sim.spawn("ak47_soldier", "blue", "attack", Vector3(-14 + i * 2, 0, 10), 10)
+		battle.sim.spawn("shotgun_soldier", "red", "attack", Vector3(-8 + i * 2, 0, -10), 10)
+	var t1 = Time.get_ticks_msec()
+	await _settle(120)
+	var ms2 = float(Time.get_ticks_msec() - t1) / 120.0
+	print("PERF baseline frame_ms ", snappedf(ms2, 0.01), " fps ", Engine.get_frames_per_second())
+	print("PERF baseline dead ", battle.sim.casualties["blue"] + battle.sim.casualties["red"])
 
 ## Exercises the real click path: spawn by clicking the ground, then box
 ## select and a move order, using the same call the input handler makes.

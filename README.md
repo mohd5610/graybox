@@ -96,6 +96,14 @@ Esc cancels it.
   (about 4 ms per step at 144 units and 11 ms at 300 units on the test box).
 - Bullets, tracers, blood, muzzle flashes, wall holes and blood pools are all
   pooled and capped, and units use a spatial grid for targeting and separation.
+- Deaths near the camera spawn a real ragdoll from the sandbox person system:
+  the same 15 jointed rigid bodies, muscle tone, wounds, bleeding and blood
+  pools the graybox dummies use. The round that killed the soldier knocks the
+  body off its feet, roughly one death in five takes the head, and the body
+  keeps bleeding where it lies. Pause freezes the ragdolls mid-fall, and a
+  resting corpse stops simulating after a few seconds. Twelve ragdolls are
+  allowed at once and they age out, so a long fight cannot grow the scene;
+  deaths beyond that budget keep the cheap posed collapse.
 
 ### Adding a unit
 
