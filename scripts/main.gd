@@ -5,7 +5,8 @@ const PersonScript := preload("res://scripts/person.gd")
 const PlayerScript := preload("res://scripts/player.gd")
 const HudScript := preload("res://scripts/hud.gd")
 const GameUiScript := preload("res://scripts/game_ui.gd")
-const WarModeScript := preload("res://scripts/war_mode.gd")
+const WarBattleScript := preload("res://scripts/war/war_battle.gd")
+const MapScript := preload("res://scripts/war/graybox_map.gd")
 
 const ARENA := 22.0
 const WALL_H := 10.0
@@ -16,6 +17,10 @@ var hud_layer: CanvasLayer
 var game_ui: CanvasLayer
 var war_mode
 var preview_camera: Camera3D
+var preview_map: Node3D
+var _arena_built := false
+var world_arena: Node3D
+var _env_node: WorldEnvironment
 var current_mode := "menu"
 var people: Array = []
 var spawned_total := 0
@@ -27,19 +32,15 @@ var ai_on := true               # people wander and flee (T toggles)
 func _ready() -> void:
 	_rng.randomize()
 	_build_environment()
-	_build_arena()
 	var args := OS.get_cmdline_user_args()
 	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel") or args.has("--woundcheck"):
 		ai_on = false
 
 	if args.has("--smoke") or args.has("--diag") or args.has("--showcase") or args.has("--reel") or args.has("--woundcheck"):
+		_build_arena()
 		_start_sandbox()
-	elif args.has("--war-smoke"):
-		_build_game_ui()
-		_start_war()
-		var war_smoke: Node = load("res://tools/war_smoke_test.gd").new()
-		add_child(war_smoke)
 	else:
+		_build_preview_map()
 		_create_preview_camera()
 		_build_game_ui()
 
@@ -59,6 +60,12 @@ func _ready() -> void:
 		var reel: Node = load("res://tools/reel.gd").new()
 		hud.recording = true
 		add_child(reel)
+	elif args.has("--warsmoke"):
+		var ws: Node = load("res://tests/war_smoke.gd").new()
+		add_child(ws)
+	elif args.has("--vt"):
+		var vt: Node = load("res://tools/visual_test.gd").new()
+		add_child(vt)
 	elif args.has("--menu-smoke"):
 		var menu_smoke: Node = load("res://tools/menu_smoke_test.gd").new()
 		add_child(menu_smoke)
@@ -66,21 +73,30 @@ func _ready() -> void:
 func _build_game_ui() -> void:
 	game_ui = GameUiScript.new()
 	add_child(game_ui)
-	game_ui.sandbox_requested.connect(_start_sandbox)
-	game_ui.war_requested.connect(_start_war)
-	game_ui.spawn_requested.connect(_spawn_war_units)
-	game_ui.order_requested.connect(_set_war_order)
-	game_ui.pause_requested.connect(_toggle_war_pause)
-	game_ui.speed_requested.connect(_set_war_speed)
-	game_ui.menu_requested.connect(_return_to_menu)
+	game_ui.sandbox_requested.connect(_on_mode_selected.bind("sandbox"))
+	game_ui.war_requested.connect(_on_mode_selected.bind("war"))
+
+func _on_mode_selected(_map_id: String, mode: String) -> void:
+	if mode == "war":
+		_start_war()
+	else:
+		_start_sandbox()
+
+func _build_preview_map() -> void:
+	if is_instance_valid(preview_map):
+		return
+	preview_map = MapScript.new()
+	preview_map.name = "MenuMap"
+	add_child(preview_map)
+	preview_map.build()
 
 func _create_preview_camera() -> void:
 	if is_instance_valid(preview_camera):
 		preview_camera.queue_free()
 	preview_camera = Camera3D.new()
-	preview_camera.position = Vector3(15.0, 17.0, 19.0)
+	preview_camera.position = Vector3(16.0, 12.0, 20.0)
 	add_child(preview_camera)
-	preview_camera.look_at(Vector3.ZERO, Vector3.UP)
+	preview_camera.look_at(Vector3(-2.0, 1.0, -2.0), Vector3.UP)
 	preview_camera.current = true
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -88,6 +104,14 @@ func _start_sandbox() -> void:
 	if current_mode == "sandbox":
 		return
 	current_mode = "sandbox"
+	if is_instance_valid(preview_map):
+		preview_map.queue_free()
+		preview_map = null
+	if not _arena_built:
+		_build_arena()
+		_arena_built = true
+	if is_instance_valid(game_ui):
+		game_ui.hide_menu()
 	if is_instance_valid(preview_camera):
 		preview_camera.queue_free()
 		preview_camera = null
@@ -95,8 +119,6 @@ func _start_sandbox() -> void:
 		war_mode.close()
 		war_mode.queue_free()
 		war_mode = null
-	if is_instance_valid(game_ui):
-		game_ui.visible = false
 	_spawn_player()
 	player.camera.make_current()
 	_build_hud()
@@ -114,6 +136,9 @@ func _start_war() -> void:
 	if is_instance_valid(preview_camera):
 		preview_camera.queue_free()
 		preview_camera = null
+	if is_instance_valid(preview_map):
+		preview_map.queue_free()
+		preview_map = null
 	if is_instance_valid(player):
 		player.queue_free()
 		player = null
@@ -122,26 +147,12 @@ func _start_war() -> void:
 		hud_layer = null
 		hud = null
 	clear_people()
-	war_mode = WarModeScript.new()
+	if is_instance_valid(game_ui):
+		game_ui.hide_menu()
+	war_mode = WarBattleScript.new()
+	war_mode.name = "WarBattle"
 	add_child(war_mode)
-	war_mode.setup(self, game_ui)
-	game_ui.show_war_mode()
-
-func _spawn_war_units(team: String, weapon: String, amount: int) -> void:
-	if current_mode == "war" and is_instance_valid(war_mode):
-		war_mode.spawn_units(team, weapon, amount)
-
-func _set_war_order(order: String) -> void:
-	if current_mode == "war" and is_instance_valid(war_mode):
-		war_mode.set_order(order)
-
-func _toggle_war_pause() -> void:
-	if current_mode == "war" and is_instance_valid(war_mode):
-		war_mode.toggle_pause()
-
-func _set_war_speed(speed: float) -> void:
-	if current_mode == "war" and is_instance_valid(war_mode):
-		war_mode.set_speed(speed)
+	war_mode.setup(game_ui)
 
 func _return_to_menu() -> void:
 	current_mode = "menu"
@@ -157,7 +168,12 @@ func _return_to_menu() -> void:
 		hud_layer.queue_free()
 		hud_layer = null
 		hud = null
+	if is_instance_valid(world_arena):
+		world_arena.queue_free()
+		world_arena = null
+		_arena_built = false
 	clear_people()
+	_build_preview_map()
 	if is_instance_valid(game_ui):
 		game_ui.return_to_menu()
 	_create_preview_camera()
@@ -180,7 +196,7 @@ func _build_environment() -> void:
 	env.background_color = Color(0.055, 0.06, 0.07)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.56, 0.59, 0.66)
-	env.ambient_light_energy = 0.38
+	env.ambient_light_energy = 0.30
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.16, 0.17, 0.2)
@@ -191,7 +207,7 @@ func _build_environment() -> void:
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, 32, 0)
-	sun.light_energy = 1.0
+	sun.light_energy = 0.88
 	sun.light_color = Color(1.0, 0.96, 0.9)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 70.0
@@ -240,7 +256,9 @@ func _build_arena() -> void:
 	body.name = "Arena"
 	body.collision_layer = 1
 	body.collision_mask = 0
+	world_arena = body
 	add_child(body)
+	_arena_built = true
 	for d in defs:
 		_add_box(body, d[0], d[1], d[2] * 0.62)
 

@@ -1,0 +1,522 @@
+extends Node3D
+## War mode: builds the map, runs the fixed-timestep battle, and handles the
+## tactical camera, spawning and unit selection. The simulation is stepped on a
+## fixed clock and the view is interpolated from it, so pause and 0.5x / 2x are
+## exact rather than approximate.
+
+const Data = preload("res://scripts/war/war_data.gd")
+const SimScript = preload("res://scripts/war/war_sim.gd")
+const MapScript = preload("res://scripts/war/graybox_map.gd")
+const SoldierScript = preload("res://scripts/war/war_soldier_view.gd")
+const FxScript = preload("res://scripts/war/war_fx.gd")
+const AvatarScript = preload("res://scripts/war/war_avatar.gd")
+const HudScript = preload("res://scripts/war/war_hud.gd")
+
+const DT = 1.0 / 60.0
+
+var sim
+var fx
+var hud
+var map
+var avatar
+var camera: Camera3D
+var views: Dictionary = {}
+var selected: Array = []
+
+var paused = false
+var speed = 1.0
+var _accum = 0.0
+var _active = true
+
+# camera rig
+var _focus = Vector3(0, 0, 0)
+var _focus_target = Vector3(0, 0, 0)
+var _yaw = 0.0
+var _yaw_target = 0.0
+var _pitch = 0.34
+var _pitch_target = 0.34
+var _dist = 15.0
+var _dist_target = 15.0
+var debug_focus = null
+var _cam_pos = Vector3.ZERO
+var _cam_look = Vector3.ZERO
+
+# input state
+var _rmb = false
+var _drag_start = Vector2.ZERO
+var _dragging = false
+var _select_rect: Control
+
+# spawn arming
+var armed_key = ""
+var armed_team = "blue"
+var armed_order = "attack"
+var armed_qty = 1
+
+func setup(game_ui) -> void:
+	map = MapScript.new()
+	map.name = "GrayBoxMap"
+	add_child(map)
+	map.build()
+
+	sim = SimScript.new()
+	sim.boxes = map.colliders
+	avatar = AvatarScript.new()
+	avatar.name = "PlayerAvatar"
+	add_child(avatar)
+	avatar.setup(Vector3(0, 0, 11), "blue")
+	_focus_target = avatar.pos + Vector3(0, 1.5, 0)
+	_focus = _focus_target
+	fx = FxScript.new()
+	fx.name = "Fx"
+	add_child(fx)
+	fx.setup()
+
+	_build_camera()
+	hud = HudScript.new()
+	add_child(hud)
+	hud.setup(self)
+
+	sim.fired.connect(_on_fired)
+	sim.bullet_hit.connect(_on_bullet_hit)
+	sim.wall_impact.connect(_on_wall_impact)
+	sim.unit_died.connect(_on_unit_died)
+
+	_select_rect = Control.new()
+	_select_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_select_rect.visible = false
+	var sel_layer = CanvasLayer.new()
+	sel_layer.layer = 5
+	add_child(sel_layer)
+	sel_layer.add_child(_select_rect)
+	_select_rect.draw.connect(_draw_select_rect)
+	_select_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	_sync_hud(true)
+
+# ---------------------------------------------------------------- world
+
+func _build_camera() -> void:
+	camera = Camera3D.new()
+	camera.name = "WarCamera"
+	camera.fov = 48.0
+	camera.far = 320.0
+	camera.near = 0.1
+	add_child(camera)
+	_update_camera(true)
+	camera.make_current()
+
+# ---------------------------------------------------------------- loop
+
+func _process(delta: float) -> void:
+	if not _active:
+		return
+	_update_camera_input(delta)
+	var steps = 0
+	if not paused and sim.running:
+		_accum += minf(delta, 0.2) * speed
+		while _accum >= DT and steps < 12:
+			sim.step(DT)
+			_accum -= DT
+			steps += 1
+		if steps >= 12:
+			_accum = 0.0
+	if steps > 0:
+		_sync_views(true)
+		fx.step(DT * steps)
+	var alpha = clampf(_accum / DT, 0.0, 1.0) if (sim.running and not paused) else 1.0
+	_update_camera(false)
+	_sync_views(false, alpha)
+	fx.sync(sim.bullets, alpha, camera.global_transform.basis.orthonormalized())
+	_sync_hud(false)
+
+func _sync_views(just_stepped: bool, alpha = 1.0) -> void:
+	var cam_pos = camera.global_position
+	for u in sim.units:
+		var v = views.get(u.id)
+		if v == null:
+			if u.corpse_slot == -2:
+				continue
+			v = SoldierScript.new()
+			add_child(v)
+			v.setup(u)
+			views[u.id] = v
+		if just_stepped:
+			continue
+		if u.corpse_slot == -2:
+			if is_instance_valid(v):
+				v.queue_free()
+			views.erase(u.id)
+			continue
+		var d: float = cam_pos.distance_to(u.pos)
+		v.sync(alpha, d, paused, sim.sim_time)
+
+# ---------------------------------------------------------------- camera
+
+func _update_camera_input(delta: float) -> void:
+	var move = Vector2.ZERO
+	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+		move.y -= 1.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		move.y += 1.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		move.x -= 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		move.x += 1.0
+	if avatar != null and not paused:
+		var moved = false
+		if move.length() > 0.01:
+			var forward = Vector3(-sin(_yaw), 0.0, -cos(_yaw))
+			var right = Vector3(-forward.z, 0.0, forward.x)
+			var dir = (right * move.x + forward * -move.y).normalized()
+			var speed = 4.7
+			var p: Vector3 = avatar.pos
+			var nx: Vector3 = Vector3(p.x + dir.x * speed * delta, 0.0, p.z)
+			if not sim._solid(nx, 0.42):
+				p.x = nx.x
+			var nz: Vector3 = Vector3(p.x, 0.0, p.z + dir.z * speed * delta)
+			if not sim._solid(nz, 0.42):
+				p.z = nz.z
+			p = MapScript.clamp_to_map(p)
+			avatar.pos = p
+			avatar.advance(delta, true, atan2(-dir.x, -dir.z))
+			moved = true
+		if not moved:
+			avatar.advance(delta, false, avatar.yaw)
+	if avatar != null:
+		_focus_target = avatar.pos + Vector3(0, 1.5, 0)
+	if debug_focus != null:
+		_focus_target = debug_focus
+	_update_camera(false)
+
+func _update_camera(snap: bool) -> void:
+	var k = 1.0 if snap else 0.22
+	_focus = _focus.lerp(_focus_target, k)
+	_yaw = lerp_angle(_yaw, _yaw_target, k)
+	_pitch = lerpf(_pitch, _pitch_target, k)
+	_dist = lerpf(_dist, _dist_target, k)
+	var cp = cos(_pitch)
+	var offset = Vector3(sin(_yaw) * cp, sin(_pitch), cos(_yaw) * cp) * _dist
+	var target_pos = _focus + offset
+	camera.global_position = target_pos
+	camera.look_at(_focus, Vector3.UP)
+
+# ---------------------------------------------------------------- input
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not _active:
+		return
+	if event is InputEventMouseButton:
+		_handle_mouse_button(event)
+	elif event is InputEventMouseMotion and _rmb:
+		_yaw_target -= event.relative.x * 0.006
+		_pitch_target = clampf(_pitch_target + event.relative.y * 0.004, 0.06, 1.32)
+	elif event is InputEventMouseMotion and _dragging:
+		_update_select_rect(event.position)
+	elif event is InputEventKey and event.pressed and not event.echo:
+		_handle_key(event)
+
+func _handle_mouse_button(mb: InputEventMouseButton) -> void:
+	if mb.button_index == MOUSE_BUTTON_RIGHT:
+		if mb.pressed:
+			_rmb = true
+		else:
+			_rmb = false
+			# a right click without a drag cancels spawn arming
+			if armed_key != "" and not _rmb:
+				pass
+		return
+	if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+		_dist_target = clampf(_dist_target * 0.88, 3.5, 46.0)
+		return
+	if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+		_dist_target = clampf(_dist_target * 1.14, 3.5, 46.0)
+		return
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if mb.pressed:
+		_drag_start = mb.position
+		_dragging = true
+		_update_select_rect(mb.position)
+	else:
+		_dragging = false
+		_select_rect.visible = false
+		var moved: float = mb.position.distance_to(_drag_start)
+		if moved > 7.0:
+			_box_select(_drag_start, mb.position)
+		else:
+			_click(mb.position)
+
+func _handle_key(key: InputEventKey) -> void:
+	var kc = key.keycode
+	if kc >= KEY_1 and kc <= KEY_7:
+		hud.pick_category(kc - KEY_1 + 1)
+	elif kc == KEY_BACKSPACE:
+		if hud.go_back():
+			get_viewport().set_input_as_handled()
+	elif kc == KEY_ESCAPE:
+		if armed_key != "":
+			disarm()
+		else:
+			hud.escape()
+	elif kc == KEY_SPACE:
+		toggle_pause()
+	elif kc == KEY_DELETE:
+		delete_selected()
+	elif kc == KEY_A and Input.is_key_pressed(KEY_CTRL):
+		select_all()
+
+func _click(screen_pos: Vector2) -> void:
+	if armed_key != "":
+		var ground = ground_point(screen_pos)
+		if ground != null:
+			_spawn(ground)
+			return
+	var picked = _unit_at(screen_pos)
+	var shift = Input.is_key_pressed(KEY_SHIFT)
+	if picked != null:
+		if not shift:
+			_clear_selection()
+		if not picked.selected:
+			picked.selected = true
+			selected.append(picked)
+			var v = views.get(picked.id)
+			if v != null:
+				v.set_selected(true)
+		_sync_hud(true)
+		return
+	if selected.is_empty():
+		return
+	var ground = ground_point(screen_pos)
+	if ground == null:
+		return
+	_move_selected(ground)
+
+func _move_selected(dest: Vector3) -> void:
+	var n = selected.size()
+	var cols = int(ceil(sqrt(float(n))))
+	var spacing = 1.15
+	for i in n:
+		var u = selected[i]
+		if u.dead:
+			continue
+		var gx: float = float(i % cols) - (cols - 1) * 0.5
+		var gz: float = float(i / cols) - (ceil(float(n) / cols) - 1.0) * 0.5
+		u.move_order = dest + Vector3(gx * spacing, 0.0, gz * spacing)
+		u.move_order = MapScript.clamp_to_map(u.move_order)
+
+func _unit_at(screen_pos: Vector2):
+	var best = null
+	var best_d = 26.0
+	for u in sim.units:
+		if u.dead:
+			continue
+		var p: Vector2 = camera.unproject_position(u.pos + Vector3(0, 1.0, 0))
+		if camera.is_position_behind(u.pos + Vector3(0, 1.0, 0)):
+			continue
+		var d = p.distance_to(screen_pos)
+		if d < best_d:
+			best_d = d
+			best = u
+	return best
+
+func _box_select(a: Vector2, b: Vector2) -> void:
+	var rect = Rect2(a.min(b), (b - a).abs())
+	if not Input.is_key_pressed(KEY_SHIFT):
+		_clear_selection()
+	var added = 0
+	for u in sim.units:
+		if u.dead:
+			continue
+		var wp: Vector3 = u.pos + Vector3(0, 0.9, 0)
+		if camera.is_position_behind(wp):
+			continue
+		if rect.has_point(camera.unproject_position(wp)):
+			if not u.selected:
+				u.selected = true
+				selected.append(u)
+				var v = views.get(u.id)
+				if v != null:
+					v.set_selected(true)
+				added += 1
+	if added > 0 or rect.size.length() > 0.0:
+		_sync_hud(true)
+
+func ground_point(screen_pos: Vector2) -> Variant:
+	var from = camera.project_ray_origin(screen_pos)
+	var dir = camera.project_ray_normal(screen_pos)
+	var plane = Plane(Vector3.UP, 0.0)
+	var hit = plane.intersects_ray(from, dir)
+	if hit == null:
+		return null
+	return Vector3(hit.x, 0.0, hit.z)
+
+# ---------------------------------------------------------------- commands
+
+func select_all() -> void:
+	_clear_selection()
+	for u in sim.units:
+		if u.dead:
+			continue
+		u.selected = true
+		selected.append(u)
+		var v = views.get(u.id)
+		if v != null:
+			v.set_selected(true)
+	_sync_hud(true)
+
+func _clear_selection() -> void:
+	for u in selected:
+		if is_instance_valid(u):
+			u.selected = false
+			var v = views.get(u.id)
+			if v != null:
+				v.set_selected(false)
+	selected.clear()
+
+func delete_selected() -> void:
+	for u in selected.duplicate():
+		sim.remove_unit(u)
+		var v = views.get(u.id)
+		if v != null:
+			v.queue_free()
+		views.erase(u.id)
+	selected.clear()
+	_sync_hud(true)
+
+func clear_all() -> void:
+	_clear_selection()
+	for u in sim.units.duplicate():
+		var v = views.get(u.id)
+		if v != null:
+			v.queue_free()
+		views.erase(u.id)
+	sim.clear()
+	fx.clear()
+	_accum = 0.0
+	_sync_hud(true)
+
+func toggle_pause() -> void:
+	paused = not paused
+	_sync_hud(true)
+
+func set_speed(s: float) -> void:
+	speed = s
+	_sync_hud(true)
+
+func arm_spawn(unit_key: String, team: String, order: String, qty: int) -> void:
+	armed_key = unit_key
+	armed_team = team
+	armed_order = order
+	armed_qty = qty
+
+func disarm() -> void:
+	armed_key = ""
+
+func _spawn(at: Vector3) -> void:
+	if armed_key == "":
+		return
+	sim.spawn(armed_key, armed_team, armed_order, MapScript.clamp_to_map(at), armed_qty)
+	_sync_hud(true)
+
+func apply_order(order: String) -> void:
+	for u in selected:
+		if not u.dead:
+			sim.set_order(u, order)
+	_sync_hud(true)
+
+# ---------------------------------------------------------------- sim events
+
+func _on_fired(unit, muzzle_pos: Vector3, dirs: Array, weapon: Dictionary) -> void:
+	var dir: Vector3 = dirs[0] if dirs.size() > 0 else Vector3.FORWARD
+	fx.muzzle(muzzle_pos, dir, 1.0 if unit.key != "shotgun_soldier" else 1.5)
+
+func _on_bullet_hit(unit, zone: String, point: Vector3, dir: Vector3, _damage: float, _lethal: bool) -> void:
+	var v = views.get(unit.id)
+	if v == null:
+		return
+	var part = "torso"
+	if zone == "head":
+		part = "head"
+	elif zone == "legs":
+		part = "thigh_l" if fmod(point.x * 7.0, 2.0) < 1.0 else "thigh_r"
+	v.add_wound(part, point, dir)
+	fx.blood_burst(point, dir, 6 if zone == "head" else 4)
+	if zone == "head":
+		fx.blood_mist(point, dir)
+
+func _on_wall_impact(point: Vector3, normal: Vector3) -> void:
+	fx.wall_hit(point, normal)
+
+func _on_unit_died(unit) -> void:
+	fx.blood_pool(unit.pos, 1.0)
+	fx.blood_burst(unit.pos + Vector3(0, 0.9, 0), Vector3(0, 1, 0), 5, 0.6)
+	_sync_hud(true)
+
+# ---------------------------------------------------------------- hud glue
+
+func _sync_hud(force: bool) -> void:
+	if hud == null:
+		return
+	hud.refresh({
+		"blue": sim.alive_count("blue"),
+		"red": sim.alive_count("red"),
+		"cas_blue": int(sim.casualties["blue"]),
+		"cas_red": int(sim.casualties["red"]),
+		"score_blue": int(sim.score["blue"]),
+		"score_red": int(sim.score["red"]),
+		"selected": selected.size(),
+		"paused": paused,
+		"speed": speed,
+		"running": sim.running,
+		"armed": armed_key,
+	}, force)
+
+func unit_counts() -> Dictionary:
+	var out = {}
+	for u in sim.units:
+		if u.dead:
+			continue
+		out[u.key] = int(out.get(u.key, 0)) + 1
+	return out
+
+func close() -> void:
+	_active = false
+	sim.clear()
+	views.clear()
+
+func _draw_select_rect() -> void:
+	if not _select_rect.visible:
+		return
+	var r: Rect2 = _select_rect.get_meta("rect", Rect2())
+	_select_rect.draw_rect(r, Color(0.35, 0.85, 1.0, 0.10), true)
+	_select_rect.draw_rect(r, Color(0.45, 0.9, 1.0, 0.85), false, 1.5)
+
+func _update_select_rect(pos: Vector2) -> void:
+	var r = Rect2(_drag_start.min(pos), (pos - _drag_start).abs())
+	_select_rect.set_meta("rect", r)
+	_select_rect.visible = r.size.length() > 7.0
+	_select_rect.queue_redraw()
+
+## Test-only: place the tactical camera exactly.
+func debug_camera(focus: Vector3, dist: float, pitch: float, yaw := 0.0) -> void:
+	debug_focus = focus
+	_focus = focus
+	_focus_target = focus
+	_dist = dist
+	_dist_target = dist
+	_pitch = pitch
+	_pitch_target = pitch
+	_yaw = yaw
+	_yaw_target = yaw
+	_update_camera(true)
+
+## Test-only: advance the battle without waiting in real time.
+func debug_simulate(seconds: float) -> void:
+	var steps = int(seconds / DT)
+	for i in steps:
+		sim.step(DT)
+		fx.step(DT)
+	_sync_views(true)
+	_sync_views(false, 1.0)
+	fx.sync(sim.bullets, 1.0, camera.global_transform.basis.orthonormalized())

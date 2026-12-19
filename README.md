@@ -47,18 +47,69 @@ The start screen leads to two modes:
 
 - **Sandbox** opens the original first-person graybox map with its existing
   weapons, people and physics sandbox.
-- **War** opens an overhead tactical view of the same arena. Choose Blue or
-  Red, select a 1x / 5x / 10x squad size, then add AK-47 riflemen or shotgun
-  infantry. The battle begins as soon as the first unit is spawned. Orders
-  include Attack, Defend and Flank; select units and click the ground to move
-  them. Pause, 0.5x / 1x / 2x simulation speed and total casualties are shown
-  in the battle HUD. WASD pans the camera, the mouse wheel zooms and
-  right-drag rotates the view.
+- **War** opens a third-person tactical battle on the Gray Box map. Pick Blue
+  or Red, an order and a squad size, then place infantry on the ground. Units
+  fight from the first spawn, and the HUD tracks score, total casualties and
+  the simulation clock. See [War mode](#war-mode) below.
 
-The war mode is an early real-time tactical prototype: teams autonomously
-move, engage visible enemies and exchange visible projectiles. Unit models
-are intentionally lightweight while the battle controls and simulation are
-being established.
+## War mode
+
+The path is PLAY -> War -> Gray Box. The map is a flat tiled gray floor with
+light gray and red blocks, a helipad, a ramp and tall dark walls.
+
+### Battle controls
+
+| Input | Action |
+| --- | --- |
+| Right-drag mouse | Orbit the camera |
+| Mouse wheel | Zoom |
+| W A S D | Move the player avatar |
+| Left-drag | Box select units |
+| Left click on ground | Spawn the armed unit, or move the selection |
+| Click a unit | Select it |
+| 1 - 7 | Pick a weapon category |
+| Backspace | Leave the unit list |
+| Delete | Remove selected units |
+| Ctrl+A | Select all |
+| Space | Pause / resume |
+| Esc | Cancel placement, then open the menu |
+
+The spawn panel has team (Blue / Red), order (Attack / Defend / Flank),
+quantity (x1 / x5 / x10) and one card per unit. Infantry holds the AK-47
+rifleman and the shotgun soldier; the other six categories are visible but
+locked. Placement stays armed so several squads can be dropped in a row, and
+Esc cancels it.
+
+### Simulation
+
+- Fixed timestep, 60 Hz, driven by an accumulator. 0.5x and 2x change how many
+  fixed steps run per second, so physics and bullet flight stay identical at
+  every speed, and pause simply stops stepping. Bullets freeze in mid-air.
+- Bullets are real projectiles with speed, damage, range-based spread and a
+  lifetime. They are not hitscan, and they collide with units and geometry.
+- Units hold health, team, order, target and weapon. Attack advances toward the
+  nearest reachable enemy, Defend holds position; both fire when a target is in
+  range with line of sight. Squad members aim at slightly different points so
+  they spread out instead of walking in single file.
+- Collision, line of sight and bullet hits use analytic axis-aligned boxes for
+  the map geometry instead of physics queries, which keeps 100+ units cheap
+  (about 4 ms per step at 144 units and 11 ms at 300 units on the test box).
+- Bullets, tracers, blood, muzzle flashes, wall holes and blood pools are all
+  pooled and capped, and units use a spatial grid for targeting and separation.
+
+### Adding a unit
+
+Add an entry to `UNITS` and `WEAPONS` in `scripts/war/war_data.gd` and list
+the unit key in its category. The card, spawning, AI and rendering pick it up
+with no other changes.
+
+### Tests
+
+- `godot --headless --path . -- --warsmoke` runs 49 simulation checks: data
+  integrity, spawning, movement, projectile flight, wall and line-of-sight
+  blocking, pause and time scale, selection, casualties and performance.
+- `godot --path . -- --vt --scene all` captures menu, map, battle and HUD
+  screenshots into `/tmp/shots` (needs a display; use `xvfb-run` on a server).
 
 ## Weapons
 
@@ -199,6 +250,13 @@ circles or come over to look. When things calm down they go back to walking.
 - `scripts/person_gore.gd` — per-person blood: skin painted with blood, arterial spurts, drips, pools under the body, bloody footprints and hands.
 - `scripts/fx.gd` — autoload: bullet holes, synthesized audio, slow-mo, camera slam.
 - `scripts/hud.gd` — crosshair, hit / kill markers, weapon card, weapon slots, people panel, kill feed, screen blood, key hints.
+- `scripts/war/war_data.gd` — weapon, category and unit tables for War mode.
+- `scripts/war/war_sim.gd` — fixed-step battle simulation: units, bullets, targeting, collision, casualties.
+- `scripts/war/war_battle.gd` — War scene: camera, avatar, input, spawning, selection, time controls.
+- `scripts/war/war_hud.gd` — military HUD: score bar, casualties, spawn panel, category and unit cards.
+- `scripts/war/war_soldier_view.gd` — Rthro-based soldier rendering, poses, wounds, death collapse.
+- `scripts/war/graybox_map.gd`, `war_fx.gd`, `war_avatar.gd`, `game_ui.gd` — map, pooled effects, player avatar, menus.
+- `tests/war_smoke.gd`, `tools/visual_test.gd` — War mode simulation tests and the screenshot harness.
 - `tools/` — dev-only test scripts (excluded from exports).
 
 ## Ideas / next steps

@@ -1,0 +1,288 @@
+extends Node
+## Simulation correctness checks for War mode. Run with:
+##   godot --headless --path . -- --warsmoke
+
+var main
+var battle
+var sim
+var fails := 0
+var passes := 0
+
+func _ready() -> void:
+	main = get_parent()
+	await get_tree().process_frame
+	main._start_war()
+	await get_tree().process_frame
+	battle = main.war_mode
+	sim = battle.sim
+	_test_data()
+	_test_spawn()
+	await _test_movement()
+	_test_projectiles()
+	_test_walls()
+	_test_pause_and_speed()
+	_test_selection()
+	_test_casualties()
+	await _test_perf()
+	_test_pacing()
+	print("RESULT passes=", passes, " fails=", fails)
+	get_tree().quit(1 if fails > 0 else 0)
+
+func ok(name: String, cond: bool, detail = "") -> void:
+	if cond:
+		passes += 1
+	else:
+		fails += 1
+		print("FAIL ", name, "  ", detail)
+
+func _fresh() -> void:
+	sim.clear()
+	sim.casualties = {"blue": 0, "red": 0}
+	sim.score = {"blue": 0, "red": 0}
+	sim.sim_time = 0.0
+	battle.paused = false
+	battle.speed = 1.0
+	battle._accum = 0.0
+	battle._clear_selection()
+
+func _step(seconds: float) -> void:
+	var n = int(round(seconds / sim.DT))
+	for i in n:
+		sim.step(sim.DT)
+
+func _test_data() -> void:
+	var D = load("res://scripts/war/war_data.gd")
+	ok("data has 7 categories", D.CATEGORIES.size() == 7, str(D.CATEGORIES.size()))
+	ok("only infantry unlocked", D.UNITS.size() == 2, str(D.UNITS.size()))
+	var inf = D.category_by_id("infantry")
+	ok("infantry unlocked", inf != null and not inf.locked, str(inf))
+	var ak: Dictionary = D.WEAPONS["ak47"]
+	var sg: Dictionary = D.WEAPONS["shotgun"]
+	ok("ak single pellet", int(ak.pellets) == 1, str(ak.pellets))
+	ok("shotgun multiple pellets", int(sg.pellets) > 1, str(sg.pellets))
+	ok("shotgun shorter range", float(sg.range) < float(ak.range))
+
+func _test_spawn() -> void:
+	_fresh()
+	ok("spawn x1", sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 5), 1) == 1)
+	ok("spawn x5", sim.spawn("ak47_soldier", "blue", "attack", Vector3(6, 0, 5), 5) == 5)
+	ok("spawn x10", sim.spawn("shotgun_soldier", "red", "attack", Vector3(-6, 0, -5), 10) == 10)
+	ok("sim running after spawn", sim.running)
+	var min_d = 999.0
+	for i in sim.units.size():
+		for j in range(i + 1, sim.units.size()):
+			var a = sim.units[i]
+			var b = sim.units[j]
+			if a.team != b.team:
+				continue
+			var d = a.pos.distance_to(b.pos)
+			if d < min_d:
+				min_d = d
+	ok("spawns do not stack", min_d > 0.45, str(min_d))
+	ok("invalid unit rejected", sim.spawn("nope", "blue", "attack", Vector3.ZERO, 1) == 0)
+
+func _test_movement() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 19), 1)
+	sim.spawn("ak47_soldier", "red", "defend", Vector3(0, 0, -19), 1)
+	var blue = sim.units[0]
+	var red = sim.units[1]
+	var d0 = blue.pos.distance_to(red.pos)
+	_step(2.0)
+	var d1 = blue.pos.distance_to(red.pos)
+	ok("attack advances toward enemy", d1 < d0 - 2.0, "%.2f -> %.2f" % [d0, d1])
+
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 6), 1)
+	sim.spawn("ak47_soldier", "red", "attack", Vector3(0, 0, -40), 1)
+	var d = sim.units[0]
+	var start = d.pos
+	_step(2.0)
+	ok("defend holds position", d.pos.distance_to(start) < 0.6, str(d.pos.distance_to(start)))
+
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 18), 1)
+	sim.spawn("ak47_soldier", "red", "defend", Vector3(0, 0, -18), 1)
+	_step(26.0)
+	var inside = true
+	for u in sim.units:
+		if absf(u.pos.x) > 21.0 or absf(u.pos.z) > 21.0:
+			inside = false
+	ok("units stay inside map", inside)
+
+func _test_projectiles() -> void:
+	_fresh()
+	var shots := []
+	var hit := {"n": 0, "t": 0.0}
+	sim.fired.connect(func(u, muzzle, dirs, w):
+		if shots.is_empty():
+			shots.append({"dirs": dirs.size(), "t": sim.sim_time, "muzzle": muzzle})
+		else:
+			shots.append({"dirs": dirs.size(), "t": sim.sim_time, "muzzle": muzzle}))
+	sim.bullet_hit.connect(func(u, part, point, dir, dmg, lethal):
+		hit.n += 1
+		hit.t = sim.sim_time)
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 10), 1)
+	sim.spawn("ak47_soldier", "red", "defend", Vector3(0, 0, -10), 1)
+	var seen_bullet := false
+	var speeds := []
+	var homing := false
+	for i in 300:
+		var before = {}
+		for b in sim.bullets:
+			if b.alive:
+				before[b] = b.vel
+		sim.step(sim.DT)
+		for b in sim.bullets:
+			if not b.alive:
+				continue
+			seen_bullet = true
+			if before.has(b) and before[b].distance_to(b.vel) > 0.5:
+				homing = true
+			speeds.append(b.vel.length())
+		if hit.n > 0:
+			break
+	ok("unit fires", not shots.is_empty(), str(shots.size()))
+	if not shots.is_empty():
+		ok("ak fires one bullet", shots[0].dirs == 1, str(shots[0].dirs))
+	ok("bullets exist in flight", seen_bullet)
+	ok("bullet speed matches weapon", speeds.size() > 0 and absf(speeds[0] - 165.0) < 1.0, str(speeds[0] if speeds.size() > 0 else -1))
+	ok("bullets do not home", not homing)
+	var travel = 0.0
+	if hit.n > 0 and not shots.is_empty():
+		travel = hit.t - shots[0].t
+	ok("damage lands after travel time", hit.n > 0 and travel > 0.02, "t=%.3f" % travel)
+
+	_fresh()
+	var pellets := []
+	sim.fired.connect(func(u, muzzle, dirs, w): pellets.append(dirs.size()))
+	sim.spawn("shotgun_soldier", "blue", "attack", Vector3(0, 0, 6), 1)
+	sim.spawn("shotgun_soldier", "red", "defend", Vector3(0, 0, -6), 1)
+	_step(4.0)
+	ok("shotgun fires pellets", not pellets.is_empty() and pellets[0] > 1, str(pellets))
+
+func _test_walls() -> void:
+	_fresh()
+	var wall_hit := {"n": 0}
+	var cb = func(p, n): wall_hit.n += 1
+	sim.wall_impact.connect(cb)
+	var outside = sim._los_points(Vector3(0, 1.5, 18), Vector3(0, 1.5, 30))
+	ok("wall blocks line of sight", not outside, str(outside))
+	var inside = sim._los_points(Vector3(0, 1.5, 0), Vector3(0, 1.5, 6))
+	ok("open ground has line of sight", inside, str(inside))
+	sim._spawn_bullet(Vector3(0, 1.5, 18), Vector3(0, 0, 1), sim.Data.WEAPONS.ak47, null)
+	_step(0.2)
+	ok("bullet hits wall", wall_hit.n > 0, str(wall_hit.n))
+	sim.wall_impact.disconnect(cb)
+
+func _test_pause_and_speed() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 14), 1)
+	sim.spawn("ak47_soldier", "red", "attack", Vector3(0, 0, -14), 1)
+	battle.toggle_pause()
+	ok("pause flag set", battle.paused)
+	var t0 = sim.sim_time
+	var p0 = sim.units[0].pos
+	for i in 30:
+		battle._process(1.0 / 60.0)
+	ok("pause freezes simulation", absf(sim.sim_time - t0) < 0.0001, "%.4f" % (sim.sim_time - t0))
+	ok("units frozen while paused", sim.units[0].pos.distance_to(p0) < 0.0001)
+	battle.toggle_pause()
+	for i in 60:
+		battle._process(1.0 / 60.0)
+	ok("resume continues", sim.sim_time > t0 + 0.5, "%.3f" % (sim.sim_time - t0))
+
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 14), 1)
+	battle.set_speed(0.5)
+	for i in 60:
+		battle._process(1.0 / 60.0)
+	var half = sim.sim_time
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 14), 1)
+	battle.set_speed(2.0)
+	for i in 60:
+		battle._process(1.0 / 60.0)
+	var twice = sim.sim_time
+	ok("0.5x halves sim time", absf(half - 0.5) < 0.05, "%.3f" % half)
+	ok("2x doubles sim time", absf(twice - 2.0) < 0.12, "%.3f" % twice)
+
+func _test_selection() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 4), 5)
+	battle.select_all()
+	ok("select all", battle.selected.size() == 5, str(battle.selected.size()))
+	ok("selection flags set", sim.units[0].selected)
+	battle._move_selected(Vector3(3, 0, 8))
+	ok("move order assigned", sim.units[0].move_order != null, str(sim.units[0].move_order))
+	_step(1.0)
+	ok("units move to order", sim.units[0].pos.distance_to(Vector3(3, 0, 8)) < 12.0)
+	battle.delete_selected()
+	ok("delete removes", sim.alive_count() == 0, str(sim.alive_count()))
+
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 4), 3)
+	sim.spawn("ak47_soldier", "red", "attack", Vector3(0, 0, -4), 3)
+	battle.clear_all()
+	ok("clear all empties", sim.alive_count() == 0, str(sim.alive_count()))
+	ok("clear all resets counters", int(sim.casualties.blue) == 0 and int(sim.score.red) == 0)
+
+func _test_casualties() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 4), 3)
+	sim.spawn("ak47_soldier", "red", "attack", Vector3(0, 0, -4), 1)
+	var red = null
+	for u in sim.units:
+		if u.team == "red":
+			red = u
+	var before = int(sim.casualties.red)
+	sim._die(red, "blue", Vector3(0, 0, 1), sim.units[0].id)
+	ok("casualty counted for dead team", int(sim.casualties.red) == before + 1, str(sim.casualties))
+	ok("score credited to killer", int(sim.score.blue) == 1, str(sim.score))
+	ok("dead unit not alive", sim.alive_count("red") == 0)
+	ok("corpse kept", sim._corpses.size() == 1, str(sim._corpses.size()))
+	for i in 400:
+		sim.spawn("ak47_soldier", "red", "attack", Vector3(0, 0, -4), 1)
+		var u2 = sim.units[sim.units.size() - 1]
+		sim._die(u2, "blue", Vector3(0, 0, 1), 1)
+	ok("corpse list capped", sim._corpses.size() <= sim.MAX_CORPSES, str(sim._corpses.size()))
+
+func _test_pacing() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(-6, 0, 12), 10)
+	sim.spawn("shotgun_soldier", "blue", "attack", Vector3(6, 0, 12), 5)
+	sim.spawn("ak47_soldier", "red", "attack", Vector3(-6, 0, -12), 10)
+	sim.spawn("shotgun_soldier", "red", "attack", Vector3(6, 0, -12), 5)
+	var half_at = -1.0
+	for i in 60:
+		_step(0.5)
+		if half_at < 0.0 and sim.alive_count() <= 15:
+			half_at = float(i + 1) * 0.5
+	print("pacing: half of 30 dead at ", half_at, "s, alive=", sim.alive_count(), " after 30s")
+	ok("battle lasts several seconds", half_at < 0.0 or half_at > 2.5, str(half_at))
+	ok("battle resolves within 30 s", sim.alive_count() < 15, str(sim.alive_count()))
+
+func _test_perf() -> void:
+	_fresh()
+	for i in 12:
+		sim.spawn("ak47_soldier", "blue", "attack", Vector3(-8 + i * 1.4, 0, 16), 6)
+		sim.spawn("ak47_soldier", "red", "defend", Vector3(-8 + i * 1.4, 0, -16), 6)
+	var n = sim.alive_count()
+	var t0 = Time.get_ticks_usec()
+	_step(3.0)
+	var per = float(Time.get_ticks_usec() - t0) / 1000.0 / 180.0
+	print("perf 144 units: %.3f ms/step" % per)
+	ok("144 units spawned", n == 144, str(n))
+	ok("step under 6 ms at 144 units", per < 6.0, "%.3f" % per)
+	ok("units still fighting", sim.alive_count() > 60, str(sim.alive_count()))
+
+	_fresh()
+	for i in 25:
+		sim.spawn("ak47_soldier", "blue", "attack", Vector3(-10 + i * 0.9, 0, 16), 6)
+		sim.spawn("ak47_soldier", "red", "defend", Vector3(-10 + i * 0.9, 0, -16), 6)
+	var big = sim.alive_count()
+	var t1 = Time.get_ticks_usec()
+	_step(3.0)
+	var per2 = float(Time.get_ticks_usec() - t1) / 1000.0 / 180.0
+	print("perf ", big, " units: %.3f ms/step" % per2)
+	ok("300 units step under 14 ms", per2 < 14.0, "%.3f" % per2)
