@@ -11,6 +11,8 @@ signal fired(unit, muzzle: Vector3, dirs: Array, weapon: Dictionary)
 signal bullet_hit(unit, part: String, point: Vector3, dir: Vector3, damage: float, lethal: bool)
 signal wall_impact(point: Vector3, normal: Vector3)
 signal unit_died(unit)
+signal grenade_thrown(unit, from: Vector3, to: Vector3)
+signal exploded(pos: Vector3, radius: float)
 
 const Data = preload("res://scripts/war/war_data.gd")
 
@@ -34,6 +36,8 @@ const NAV_MIN = -21.5
 const NAV_N = 43
 const NEIGH_X = [0, 1, -1, 0, 0]
 const NEIGH_Z = [0, 0, 0, 1, -1]
+const NEIGH9_X = [0, 1, -1, 0, 0, 1, 1, -1, -1]
+const NEIGH9_Z = [0, 0, 0, 1, -1, 1, -1, 1, -1]
 
 class Unit:
 	var id = 0
@@ -111,6 +115,14 @@ class Unit:
 	var best_d = 0.0             # closest this soldier has come to that goal
 	var no_prog_t = 0.0          # time since it last got closer
 	var ground_y = 0.0           # cached ground height under this soldier
+	# --- squad orders, suppression and grenades
+	var hold_fire = false        # player order: keep the sights up, hold the trigger
+	var focus_id = 0             # enemy the player pointed this soldier at
+	var suppress = 0.0           # rounds cracking past, 0..3
+	var suppressed = false       # enough of it to keep his head down
+	var grenades = 1             # frags left in the pouch
+	var throw_cd = 0.0           # cool-down before the next throw
+	var throw_t = 0.0            # > 0 while the throw is being made
 
 class Bullet:
 	var pos = Vector3.ZERO
@@ -124,7 +136,18 @@ class Bullet:
 	var alive = false
 	var trail = 0.0
 
+class Grenade:
+	var pos = Vector3.ZERO
+	var vel = Vector3.ZERO
+	var fuse = 1.6
+	var team = ""
+	var damage = 118.0
+	var shooter = 0
+	var alive = false
+	var spin = 0.0
+
 var units: Array = []
+var grenades_live: Array = []
 var bullets: Array = []
 var casualties = {"blue": 0, "red": 0}
 var score = {"blue": 0, "red": 0}
@@ -137,6 +160,7 @@ var rng = RandomNumberGenerator.new()
 var boxes: Array = []
 const WALK_OVER_H = 0.30
 var _next_id = 1
+var _suppress_budget := 22
 var _free_bullets: Array = []
 var _grid: Dictionary = {}
 var _grid_cells: Array = []
@@ -363,6 +387,7 @@ func step(dt: float) -> void:
 	_ensure_terrain()
 	_cover_budget = 3
 	_path_budget = 2
+	_suppress_budget = 22
 	sim_time += dt
 	_rebuild_grid()
 	for u in units:
@@ -373,6 +398,7 @@ func step(dt: float) -> void:
 				_corpses.erase(u)
 			continue
 		_tick_unit(u, dt)
+	_step_grenades(dt)
 	_tick_bullets(dt)
 
 func _tick_unit(u, dt: float) -> void:
@@ -382,6 +408,11 @@ func _tick_unit(u, dt: float) -> void:
 	u.fire_cd = maxf(0.0, u.fire_cd - dt)
 	u.muzzle_t = maxf(0.0, u.muzzle_t - dt)
 	u.retarget_t -= dt
+	u.throw_cd = maxf(0.0, u.throw_cd - dt)
+	u.throw_t = maxf(0.0, u.throw_t - dt)
+	# suppression bleeds away once the fire slackens
+	u.suppress = maxf(0.0, u.suppress - dt * 0.5)
+	u.suppressed = u.suppress > 1.2
 	if u.reload_t > 0.0:
 		u.reload_t = maxf(0.0, u.reload_t - dt)
 		if u.reload_t == 0.0:
@@ -602,12 +633,22 @@ func _tick_unit(u, dt: float) -> void:
 		else:
 			u.push_stuck = 0.0
 
+	# --- grenades: an enemy that has been out of sight behind cover for a
+	# couple of seconds gets a frag lobbed over the wall
+	var frag_target = u.target
+	if u.grenades > 0 and u.throw_cd <= 0.0 and u.crawl < 0.2 and frag_target != null and not frag_target.dead:
+		var gd: float = _flat_dist(u.pos, frag_target.pos)
+		if gd > 6.0 and gd < 21.0 and u.no_see_t > 1.4 and not u.los:
+			_throw_grenade(u, frag_target.pos)
+
 	# --- posture: a badly hurt soldier fights low
 	var want_crouch: float = 0.0
 	if u.crawl > 0.2:
 		want_crouch = 1.0
 	elif u.wounded:
 		want_crouch = 0.9
+	elif u.suppressed:
+		want_crouch = 0.8
 	elif u.reload_t > 0.0:
 		want_crouch = 0.55 if not moving else 0.3
 	elif u.leg_hurt > 0.0 and not moving:
@@ -631,7 +672,7 @@ func _tick_unit(u, dt: float) -> void:
 		u.aim = lerpf(u.aim, 0.0, minf(1.0, dt * 6.0))
 
 	# --- firing
-	if t != null and not t.dead and u.fire_cd <= 0.0:
+	if t != null and not t.dead and u.fire_cd <= 0.0 and not u.hold_fire and u.throw_t <= 0.0:
 		var to = Vector3(t.pos.x - u.pos.x, 0.0, t.pos.z - u.pos.z)
 		var dist = to.length()
 		var facing = absf(wrapf(atan2(-to.x, -to.z) - u.yaw, -PI, PI))
@@ -640,6 +681,78 @@ func _tick_unit(u, dt: float) -> void:
 			u.los = clear
 			if clear:
 				_shoot(u, t)
+
+## Lob a frag so it lands on the target: solve the arc for a fixed flight time.
+func _throw_grenade(u, at: Vector3) -> void:
+	var g: Grenade = null
+	for cand in grenades_live:
+		if not cand.alive:
+			g = cand
+			break
+	if g == null:
+		g = Grenade.new()
+		grenades_live.append(g)
+	var from: Vector3 = u.pos + Vector3(0, 1.5, 0)
+	var flat: Vector3 = Vector3(at.x - from.x, 0.0, at.z - from.z)
+	var dist: float = clampf(flat.length(), 1.0, 30.0)
+	var flight: float = clampf(dist * 0.075, 0.6, 1.5)
+	var dir: Vector3 = flat.normalized() if flat.length() > 0.01 else Vector3.FORWARD
+	# ballistic solve: horizontal speed to cover the distance, vertical speed to
+	# come back down to the target's chest after `flight` seconds
+	var vh: float = dist / flight
+	var vy: float = (float(at.y + 0.4) - from.y + 0.5 * 26.0 * flight * flight) / flight
+	g.pos = from
+	g.vel = dir * vh + Vector3(0, vy, 0)
+	g.fuse = flight + 0.35
+	g.team = u.team
+	g.shooter = u.id
+	g.damage = 118.0
+	g.spin = 0.0
+	g.alive = true
+	u.grenades -= 1
+	u.throw_cd = 11.0
+	u.throw_t = 0.45
+	grenade_thrown.emit(u, from, at)
+
+func _step_grenades(dt: float) -> void:
+	for g in grenades_live:
+		if not g.alive:
+			continue
+		g.vel.y -= 26.0 * dt
+		g.pos += g.vel * dt
+		g.spin += dt * 9.0
+		g.fuse -= dt
+		var ground: float = support_h(g.pos.x, g.pos.z)
+		if g.fuse <= 0.0 or (g.pos.y <= ground + 0.08 and g.vel.y < 0.0):
+			_explode(g)
+			continue
+
+func _explode(g: Grenade) -> void:
+	g.alive = false
+	var radius := 5.2
+	var at: Vector3 = g.pos
+	exploded.emit(at, radius)
+	for u in units:
+		if u.dead:
+			continue
+		var d: float = u.pos.distance_to(at)
+		if d > radius:
+			# still close enough to be rattled
+			if d < radius * 2.0:
+				u.suppress = minf(3.0, u.suppress + 1.1)
+			continue
+		var falloff: float = 1.0 - clampf(d / radius, 0.0, 1.0)
+		var dmg: float = g.damage * (0.35 + 0.65 * falloff)
+		u.suppress = minf(3.0, u.suppress + 2.0)
+		if u.team == g.team:
+			dmg *= 0.55
+		u.hp -= dmg
+		u.hit_t = sim_time
+		u.hit_dir = (u.pos - at).normalized()
+		_hurt(u, "torso", u.pos + Vector3(0, 1.1, 0), u.hit_dir, dmg)
+		bullet_hit.emit(u, "torso", u.pos + Vector3(0, 1.1, 0), u.hit_dir, dmg, u.hp <= 0.0)
+		if u.hp <= 0.0:
+			_die(u, g.team, g.vel, g.shooter)
 
 func _flat_dist(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.z - b.z).length()
@@ -779,6 +892,19 @@ func _segment_boxes(from: Vector3, to: Vector3, min_height = -1.0, climb = -1.0)
 	return best
 
 func _acquire_target(u) -> void:
+	# a soldier told to hunt a particular enemy looks for him first, even if
+	# somebody else is closer
+	if u.focus_id != 0:
+		for other in units:
+			if other.id == u.focus_id:
+				if not other.dead and other.team != u.team:
+					var fd: float = Vector2(u.pos.x - other.pos.x, u.pos.z - other.pos.z).length()
+					if fd < SIGHT * 1.6:
+						u.target = other
+						u.los = _has_los(u, other)
+						return
+				break
+		u.focus_id = 0
 	var best = null
 	var best_d = SIGHT
 	for other in units:
@@ -844,6 +970,8 @@ func _shoot(u, target) -> void:
 	if u.wounded:
 		spread_deg += 0.9
 	spread_deg += u.crawl * 3.5
+	# a soldier with rounds snapping past his ears does not shoot straight
+	spread_deg += u.suppress * 1.6
 	if u.crouch > 0.5:
 		spread_deg *= 0.85
 	var pellets = int(w.pellets)
@@ -933,6 +1061,7 @@ func _tick_bullets(dt: float) -> void:
 				mult = 0.6
 			var dmg: float = b.damage * mult
 			hit_unit.hp -= dmg
+			hit_unit.suppress = minf(3.0, hit_unit.suppress + 0.8)
 			hit_unit.hit_t = sim_time
 			hit_unit.hit_dir = b.vel.normalized()
 			_hurt(hit_unit, zone, point, b.vel, dmg)
@@ -943,11 +1072,34 @@ func _tick_bullets(dt: float) -> void:
 				_die(hit_unit, b.team, b.vel, b.shooter)
 			continue
 		if not wall.is_empty():
+			# a round slapping the wall next to a soldier is what pins him
+			_suppress_near(wall.point, 3.6, 0.55, b.shooter)
 			wall_impact.emit(wall.point, wall.normal)
 			_kill_bullet(b)
 			continue
 		if b.ttl <= 0.0:
 			_kill_bullet(b)
+
+## Rattle every soldier standing near a point: used for rounds striking cover
+## and for blast, so suppression follows the fighting rather than the bullet
+## list, which keeps it cheap with a thousand rounds in the air.
+func _suppress_near(at: Vector3, radius: float, amount: float, except_id := 0) -> void:
+	if _suppress_budget <= 0:
+		return
+	_suppress_budget -= 1
+	var cx: int = floori(at.x * INV_CELL)
+	var cz: int = floori(at.z * INV_CELL)
+	var r2: float = radius * radius
+	for n in 9:
+		var cell := Vector2i(cx + NEIGH9_X[n], cz + NEIGH9_Z[n])
+		var bucket = _grid.get(cell)
+		if bucket == null:
+			continue
+		for u in bucket:
+			if u.dead or u.id == except_id:
+				continue
+			if u.pos.distance_squared_to(at) < r2:
+				u.suppress = minf(3.0, u.suppress + amount)
 
 ## Wounds that change how a soldier fights. An arm hit trades accuracy and
 ## rate of fire; a leg hit costs speed and eventually the ability to stand;

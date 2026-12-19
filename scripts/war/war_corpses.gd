@@ -36,7 +36,7 @@ func wants(pos: Vector3, cam_pos: Vector3) -> bool:
 ## Build a corpse at a soldier's death spot and kill it with the round that
 ## did it. `zone` decides which part takes the hit: a head hit decapitates,
 ## a torso hit folds the body over the impact.
-func spawn(pos: Vector3, yaw: float, team: String, dir: Vector3, zone := "torso", force := 1.0) -> Node3D:
+func spawn(pos: Vector3, yaw: float, team: String, dir: Vector3, zone := "torso", force := 1.0, wounds: Array = []) -> Node3D:
 	while bodies.size() >= MAX_BODIES:
 		_drop(0)
 	var p: Node3D = PersonScript.new()
@@ -50,6 +50,11 @@ func spawn(pos: Vector3, yaw: float, team: String, dir: Vector3, zone := "torso"
 	var chest := 1.62 if zone == "head" else 1.22
 	var hit: Vector3 = Vector3(pos.x, chest, pos.z) - d * 0.22
 	p.take_hit(zone, hit, d, 400.0, 2.8 * force)
+	# the holes the soldier collected while he was still standing stay on the
+	# body; without this the corpse arrives with only the killing wound and the
+	# firefight he just lost is erased from him
+	for w in wounds:
+		p.mark_wound(w.get("part", "torso"), w.get("point", pos + Vector3(0, 1.2, 0)), w.get("dir", d), w.get("damage", 34.0))
 	bodies.append({"node": p, "age": 0.0})
 	spawned += 1
 	return p

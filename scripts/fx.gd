@@ -72,6 +72,12 @@ func _build_resources() -> void:
 	_sounds["shot"] = _make_shot_sound()
 	_sounds["squelch"] = _make_squelch_sound()
 	_sounds["thud"] = _make_thud_sound()
+	_sounds["impact"] = _make_impact_sound()
+	_sounds["ricochet"] = _make_ricochet_sound()
+	_sounds["crack"] = _make_crack_sound()
+	_sounds["grunt"] = _make_grunt_sound()
+	_sounds["step"] = _make_step_sound()
+	_sounds["ambience"] = _make_ambience_sound()
 
 func _make_blood_texture() -> ImageTexture:
 	var size := 128
@@ -194,6 +200,214 @@ func _make_thud_sound() -> AudioStreamWAV:
 	st.stereo = false
 	st.data = data
 	return st
+
+
+func _make_impact_sound() -> AudioStreamWAV:
+	# a round biting concrete: dry tick, then a little grit and a dull knock
+	var rate := 22050
+	var n := int(rate * 0.13)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 7311
+	var lp := 0.0
+	var hp_prev := 0.0
+	for i in n:
+		var t := float(i) / float(rate)
+		var noise := r.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.5)
+		var hp := lp - hp_prev
+		hp_prev = lp
+		var tick := hp * exp(-t * 190.0)
+		var grit := lp * exp(-t * 44.0) * 0.35
+		var knock := sin(TAU * (140.0 - t * 300.0) * t) * exp(-t * 55.0) * 0.5
+		var s := tick * 0.9 + grit + knock
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 30000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	return st
+
+func _make_ricochet_sound() -> AudioStreamWAV:
+	# the classic falling whine of a round skipping off stone
+	var rate := 22050
+	var n := int(rate * 0.36)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 5150
+	var phase := 0.0
+	for i in n:
+		var t := float(i) / float(rate)
+		var f: float = lerpf(2600.0, 620.0, clampf(t / 0.3, 0.0, 1.0))
+		phase += TAU * f / float(rate)
+		var wave := sin(phase) + 0.35 * sin(phase * 2.02)
+		var env := exp(-t * 7.5) * (1.0 - exp(-t * 900.0))
+		var noise := r.randf_range(-1.0, 1.0) * 0.18 * exp(-t * 26.0)
+		var s := wave * env * 0.32 + noise
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 26000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	return st
+
+func _make_crack_sound() -> AudioStreamWAV:
+	# the supersonic snap of a round passing close: almost all transient
+	var rate := 22050
+	var n := int(rate * 0.09)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 3117
+	var lp := 0.0
+	var hp_prev := 0.0
+	var lp2 := 0.0
+	for i in n:
+		var t := float(i) / float(rate)
+		var noise := r.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.62)
+		var hp := lp - hp_prev
+		hp_prev = lp
+		lp2 = lerpf(lp2, hp, 0.1)
+		var env := exp(-t * 150.0)
+		var thump := sin(TAU * (170.0 - t * 900.0) * t) * exp(-t * 70.0) * 0.55
+		var s := hp * env * 1.5 + lp2 * exp(-t * 40.0) * 0.5 + thump
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 31000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	return st
+
+func _make_grunt_sound() -> AudioStreamWAV:
+	# a short voiced exhale with a formant, the sound a body makes going down
+	var rate := 22050
+	var n := int(rate * 0.42)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 8123
+	var ph1 := 0.0
+	var ph2 := 0.0
+	var lp := 0.0
+	for i in n:
+		var t := float(i) / float(rate)
+		var f0: float = lerpf(172.0, 96.0, clampf(t / 0.36, 0.0, 1.0))
+		ph1 += TAU * f0 / float(rate)
+		ph2 += TAU * f0 * 2.4 / float(rate)
+		var noise := r.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.16)
+		var voice := sin(ph1) * 0.62 + sin(ph2) * 0.22 * (0.6 + 0.4 * sin(TAU * 5.0 * t))
+		var breath := lp * 0.45
+		var env := sin(PI * clampf(t / 0.42, 0.0, 1.0)) * (1.0 - exp(-t * 90.0))
+		var s := (voice * 0.75 + breath) * env * 0.9
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 27000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	return st
+
+func _make_step_sound() -> AudioStreamWAV:
+	# boot on packed dirt and grit
+	var rate := 22050
+	var n := int(rate * 0.11)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 9182
+	var lp := 0.0
+	var lp2 := 0.0
+	for i in n:
+		var t := float(i) / float(rate)
+		var noise := r.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.28)
+		lp2 = lerpf(lp2, lp, 0.06)
+		var env := exp(-t * 46.0) * (1.0 - exp(-t * 600.0))
+		var scuff := lp * 0.5 + lp2 * 0.9
+		var s := scuff * env * 1.4
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 22000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	return st
+
+func _make_ambience_sound() -> AudioStreamWAV:
+	# four seconds of distant war: a low wind bed with slow swells and the
+	# occasional far-off rumble, looped so the battlefield never goes silent
+	var rate := 16000
+	var n := int(rate * 4.0)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 2024
+	var lp := 0.0
+	var lp2 := 0.0
+
+	for i in n:
+		var t := float(i) / float(rate)
+		var noise := r.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.02)
+		lp2 = lerpf(lp2, lp, 0.05)
+		var swell := 0.6 + 0.4 * sin(TAU * t / 4.0)
+		var wind := lp2 * swell
+		# two rumbles per loop, each a soft low thud far away
+		var thump := 0.0
+		for k in [1.1, 2.9]:
+			var dt2: float = t - k
+			if dt2 > 0.0 and dt2 < 0.6:
+				thump += sin(TAU * (46.0 - dt2 * 30.0) * dt2) * exp(-dt2 * 7.0) * 0.5
+		var s := wind * 0.85 + thump
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 18000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	st.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	st.loop_begin = 0
+	st.loop_end = n
+	return st
+
+## Play a sound in the world so the stereo field and distance come from where it
+## happened. Falls back to the flat player if there is no 3D parent to hang it on.
+func play_at(parent: Node, sound: String, pos: Vector3, volume_db := 0.0, pitch := 1.0, max_dist := 70.0) -> void:
+	if not _sounds.has(sound):
+		return
+	if not (parent is Node3D) or not parent.is_inside_tree():
+		play(sound, volume_db, pitch)
+		return
+	var pl := AudioStreamPlayer3D.new()
+	pl.stream = _sounds[sound]
+	pl.volume_db = volume_db
+	pl.pitch_scale = pitch
+	pl.max_distance = max_dist
+	pl.unit_size = 9.0
+	pl.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+	pl.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_DISABLED
+	(parent as Node3D).add_child(pl)
+	pl.global_position = pos
+	pl.finished.connect(pl.queue_free)
+	pl.play()
+
+## A looped bed for the battle, returned so the caller can stop it.
+func make_ambience(parent: Node, volume_db := -16.0) -> AudioStreamPlayer:
+	if not _sounds.has("ambience"):
+		return null
+	var pl := AudioStreamPlayer.new()
+	pl.stream = _sounds["ambience"]
+	pl.volume_db = volume_db
+	parent.add_child(pl)
+	pl.play()
+	return pl
 
 func play(sound: String, volume_db := 0.0, pitch := 1.0) -> void:
 	if not _sounds.has(sound):

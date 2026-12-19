@@ -35,6 +35,9 @@ var _team_btns: Dictionary = {}
 var _order_btns: Dictionary = {}
 var _qty_btns: Dictionary = {}
 var _tab_btns: Dictionary = {}
+var _hold_btn: Button
+var _focus_btn: Button
+var _form_btn: Button
 var _deck: HBoxContainer
 var _hint: Label
 var _place_label: Label
@@ -245,8 +248,32 @@ func _build_spawn_panel() -> void:
 	clear.pressed.connect(func(): battle.clear_all())
 	actions.add_child(clear)
 
+	# --- squad orders: these act on whatever is selected
+	var row3 = HBoxContainer.new()
+	row3.add_theme_constant_override("separation", 12)
+	col.add_child(row3)
+	var squad = VBoxContainer.new()
+	squad.add_theme_constant_override("separation", 3)
+	row3.add_child(squad)
+	squad.add_child(_label("SQUAD", 9, MUTED))
+	var srow = HBoxContainer.new()
+	srow.add_theme_constant_override("separation", 3)
+	squad.add_child(srow)
+	_form_btn = _button("LINE", Vector2(70, 30), INK_SOFT, TEXT, 11)
+	_form_btn.tooltip_text = "Formation for the selection (F)"
+	_form_btn.pressed.connect(func(): battle.cycle_formation())
+	srow.add_child(_form_btn)
+	_hold_btn = _button("HOLD FIRE", Vector2(84, 30), INK_SOFT, TEXT, 11)
+	_hold_btn.tooltip_text = "Selection stops shooting (H)"
+	_hold_btn.pressed.connect(func(): battle.set_hold_fire(not bool(_stats.get("hold_fire", false))))
+	srow.add_child(_hold_btn)
+	_focus_btn = _button("FOCUS", Vector2(64, 30), INK_SOFT, TEXT, 11)
+	_focus_btn.tooltip_text = "Then click an enemy to make him the target (T)"
+	_focus_btn.pressed.connect(func(): battle.set_focus_mode(not bool(_stats.get("focus", false))))
+	srow.add_child(_focus_btn)
+
 	# --- hint
-	_hint = _label("Drag to select units  ·  click the ground to move them  ·  number keys pick a category  ·  Backspace goes back · Esc cancels", 11, MUTED)
+	_hint = _label("Drag to select units  ·  click the ground to move them  ·  number keys pick a category  ·  F formation · H hold fire · T focus · Backspace goes back", 11, MUTED)
 	col.add_child(_hint)
 
 	# --- deck
@@ -515,6 +542,9 @@ func refresh(stats: Dictionary, force = false) -> void:
 	_pause_btn.text = ">" if bool(stats.paused) else "II"
 	for sp in _speed_btns:
 		_mark(_speed_btns[sp], is_equal_approx(float(sp), float(stats.speed)), Color(0.95, 0.75, 0.3))
+	_form_btn.text = String(stats.get("formation", "line")).to_upper()
+	_mark(_hold_btn, bool(stats.get("hold_fire", false)), Color(0.95, 0.75, 0.3))
+	_mark(_focus_btn, bool(stats.get("focus", false)), Color(0.95, 0.75, 0.3))
 	if armed != stats.armed:
 		armed = stats.armed
 		_place_label.visible = armed != ""

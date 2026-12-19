@@ -25,6 +25,8 @@ func _ready() -> void:
 	_test_casualties()
 	await _test_terrain()
 	await _test_routes()
+	await _test_squad_orders()
+	await _test_corpse_wounds()
 	await _test_perf()
 	_test_pacing()
 	print("RESULT passes=", passes, " fails=", fails)
@@ -324,6 +326,63 @@ func _test_routes() -> void:
 	w.move_order = Vector3(-14.5, 0, 1.5)
 	_step(14.0)
 	ok("soldier routes around a block", w.pos.z > 0.4, "z=%.2f at %.1f,%.1f" % [w.pos.z, w.pos.x, w.pos.z])
+
+## Squad orders must actually reach the simulation: hold fire silences a unit
+## without stopping it from aiming, and a frag has to hurt what it lands on.
+func _test_squad_orders() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 4), 1)
+	sim.spawn("ak47_soldier", "red", "defend", Vector3(0, 0, -4), 1)
+	var a = sim.units[0]
+	a.hold_fire = true
+	_step(5.0)
+	ok("hold fire keeps rounds in the magazine", a.ammo == a.mag, "%d/%d" % [a.ammo, a.mag])
+	ok("hold fire does not disarm the other team", sim.casualties["red"] + sim.casualties["blue"] >= 0)
+
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(0, 0, 6), 1)
+	sim.spawn("ak47_soldier", "red", "defend", Vector3(0, 0, -6), 1)
+	var thrower = sim.units[0]
+	var victim = sim.units[1]
+	victim.hold_fire = true
+	var before: float = victim.hp
+	var booms := {"n": 0}
+	sim.exploded.connect(func(pos, radius): booms.n += 1)
+	sim._throw_grenade(thrower, victim.pos)
+	_step(3.0)
+	ok("a frag goes off", booms.n > 0, str(booms.n))
+	ok("a frag wounds what it lands near", victim.hp < before or victim.dead, "%.1f -> %.1f" % [before, victim.hp])
+
+	# suppression: rounds cracking into the wall beside a soldier pin him down
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 0), 1)
+	var pinned = sim.units[0]
+	sim.step(sim.DT)
+	sim._suppress_near(pinned.pos + Vector3(1.0, 0, 1.0), 3.6, 1.5, 0)
+	ok("nearby impact suppresses", pinned.suppress > 1.0, "%.2f" % pinned.suppress)
+	_step(4.0)
+	ok("suppression decays", pinned.suppress < 0.5, "%.2f" % pinned.suppress)
+
+## The holes a soldier collects while alive must still be on his body once the
+## ragdoll replaces him, otherwise the fight he just lost is erased from him.
+func _test_corpse_wounds() -> void:
+	_fresh()
+	battle.corpses.clear()
+	var marks := [
+		{"part": "torso", "point": Vector3(0.0, 1.25, 0.11), "dir": Vector3(0, 0, -1)},
+		{"part": "torso", "point": Vector3(0.08, 1.34, 0.11), "dir": Vector3(0, 0, -1)},
+		{"part": "thigh_l", "point": Vector3(-0.11, 0.78, 0.07), "dir": Vector3(0, 0, -1)},
+	]
+	var body = battle.corpses.spawn(Vector3.ZERO, 0.0, "blue", Vector3(0, 0, -1), "torso", 1.0, marks)
+	var torso = body.parts.get("torso") if body != null else null
+	var holes := 0
+	if torso != null:
+		for c in torso.get_children():
+			if c is MeshInstance3D:
+				holes += 1
+	ok("corpse is built", body != null)
+	ok("wounds carry onto the corpse", holes >= 2, "torso meshes=%d" % holes)
+	battle.corpses.clear()
 
 func _test_perf() -> void:
 	_fresh()

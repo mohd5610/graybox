@@ -24,6 +24,14 @@ var avatar
 var camera: Camera3D
 var views: Dictionary = {}
 var _gun_voices := 0
+var _impact_voices := 0
+var _step_voices := 0
+var _crack_cd := 0.0
+var _trail_voices := 0
+var _step_t: Dictionary = {}
+var _wound_marks: Dictionary = {}
+var _trail_t: Dictionary = {}
+var _ambience: AudioStreamPlayer
 var selected: Array = []
 
 var paused = false
@@ -46,6 +54,8 @@ var _cam_look = Vector3.ZERO
 
 # input state
 var _rmb = false
+var formation := "line"       # how a group spreads out when told to move
+var focus_mode := false       # next click on an enemy marks him as the target
 var _drag_start = Vector2.ZERO
 var _dragging = false
 var _select_rect: Control
@@ -75,6 +85,8 @@ func setup(game_ui) -> void:
 	fx.name = "Fx"
 	add_child(fx)
 	fx.setup()
+	# a low bed of distant war under everything, so silence never creeps in
+	_ambience = FX.make_ambience(self, -21.0)
 
 	corpses = CorpseScript.new()
 	corpses.name = "Corpses"
@@ -118,6 +130,10 @@ func _build_camera() -> void:
 
 func _process(delta: float) -> void:
 	_gun_voices = 0
+	_impact_voices = 0
+	_step_voices = 0
+	_crack_cd = maxf(0.0, _crack_cd - delta)
+	_trail_voices = 0
 	if not _active:
 		return
 	_update_camera_input(delta)
@@ -140,6 +156,7 @@ func _process(delta: float) -> void:
 	_sync_views(false, alpha)
 	fx.sync(sim.bullets, alpha, camera.global_transform.basis.orthonormalized())
 	_sync_hud(false)
+	_audio_pass(delta)
 
 func _sync_views(just_stepped: bool, alpha = 1.0) -> void:
 	var cam_pos = camera.global_position
@@ -280,6 +297,12 @@ func _handle_key(key: InputEventKey) -> void:
 		delete_selected()
 	elif kc == KEY_A and Input.is_key_pressed(KEY_CTRL):
 		select_all()
+	elif kc == KEY_H:
+		set_hold_fire(not _selection_holds_fire())
+	elif kc == KEY_F:
+		cycle_formation()
+	elif kc == KEY_T:
+		set_focus_mode(not focus_mode)
 
 func _click(screen_pos: Vector2) -> void:
 	if armed_key != "":
@@ -288,6 +311,17 @@ func _click(screen_pos: Vector2) -> void:
 			_spawn(ground)
 			return
 	var picked = _unit_at(screen_pos)
+	# in focus mode a click on an enemy tells the selection who to hunt
+	if focus_mode:
+		if picked != null and not picked.dead and not selected.is_empty():
+			for u in selected:
+				if not u.dead:
+					u.focus_id = picked.id
+			focus_mode = false
+			_sync_hud(true)
+			return
+		focus_mode = false
+		_sync_hud(true)
 	var shift = Input.is_key_pressed(KEY_SHIFT)
 	if picked != null:
 		if not shift:
@@ -309,17 +343,60 @@ func _click(screen_pos: Vector2) -> void:
 
 func _move_selected(dest: Vector3) -> void:
 	var n = selected.size()
-	var cols = int(ceil(sqrt(float(n))))
-	var spacing = 1.15
+	if n == 0:
+		return
+	# the group keeps its shape on the way: a line faces the direction of travel,
+	# a box spreads out, a wedge leads with one point
+	var centre := Vector3.ZERO
+	for u in selected:
+		centre += u.pos
+	centre /= float(n)
+	var fwd: Vector3 = Vector3(dest.x - centre.x, 0.0, dest.z - centre.z)
+	if fwd.length() < 0.1:
+		fwd = Vector3(0.0, 0.0, -1.0)
+	fwd = fwd.normalized()
+	var right: Vector3 = Vector3(-fwd.z, 0.0, fwd.x)
+	var spacing := 1.35
+	var cols: int = int(ceil(sqrt(float(n))))
 	for i in n:
 		var u = selected[i]
 		if u.dead:
 			continue
-		var gx: float = float(i % cols) - (cols - 1) * 0.5
-		var gz: float = float(i / cols) - (ceil(float(n) / cols) - 1.0) * 0.5
-		u.move_order = dest + Vector3(gx * spacing, 0.0, gz * spacing)
+		var off := Vector3.ZERO
+		match formation:
+			"line":
+				var lat: float = (float(i) - (n - 1) * 0.5) * spacing
+				off = right * lat
+			"wedge":
+				var rank: int = int(ceil(float(i) / 2.0))
+				var side: float = 1.0 if i % 2 == 1 else -1.0
+				off = right * (float(rank) * spacing * side) - fwd * (float(rank) * spacing * 0.7)
+			_:
+				var gx: float = float(i % cols) - (cols - 1) * 0.5
+				var gz: float = float(i / cols) - (ceil(float(n) / cols) - 1.0) * 0.5
+				off = right * (gx * spacing) + fwd * (gz * spacing)
+		u.move_order = dest + off
 		u.move_order = MapScript.clamp_to_map(u.move_order)
 		u.move_order.y = sim.ground_h(u.move_order.x, u.move_order.z, u.move_order.y)
+
+## Player order: the selection stops shooting, or starts again.
+func set_hold_fire(on: bool) -> void:
+	for u in selected:
+		if not u.dead:
+			u.hold_fire = on
+	_sync_hud(true)
+
+## Player order: cycle how the selection lines up when it moves.
+func cycle_formation() -> String:
+	var order := ["line", "box", "wedge"]
+	var at: int = order.find(formation)
+	formation = order[(at + 1) % order.size()]
+	_sync_hud(true)
+	return formation
+
+func set_focus_mode(on: bool) -> void:
+	focus_mode = on
+	_sync_hud(true)
 
 func _unit_at(screen_pos: Vector2):
 	var best = null
@@ -462,6 +539,66 @@ func apply_order(order: String) -> void:
 			sim.set_order(u, order)
 	_sync_hud(true)
 
+# ---------------------------------------------------------------- audio pass
+
+## Footfalls for soldiers near the camera and the snap of rounds passing close.
+## Both are budgeted per frame so a 300 unit firefight never turns into a wall of
+## noise, and both come from the world position of the sound.
+func _audio_pass(delta: float) -> void:
+	if not _active or camera == null:
+		return
+	var cam_pos: Vector3 = camera.global_position
+	# a soldier dragging himself along leaves a line of blood, so a crawl reads
+	# as a crawl even from the default camera height
+	for u in sim.units:
+		if u.dead or u.ragdolled or u.crawl < 0.45:
+			if _trail_t.has(u.id):
+				_trail_t[u.id] = 0.22
+			continue
+		var td: float = cam_pos.distance_to(u.pos)
+		if td > 34.0:
+			continue
+		var tt: float = float(_trail_t.get(u.id, 0.0)) - delta
+		if tt <= 0.0:
+			tt = 0.22
+			if _trail_voices < 3:
+				_trail_voices += 1
+				fx.blood_drip(u.pos, 0.16 if u.leg_hurt > 0.5 else 0.11)
+		_trail_t[u.id] = tt
+	for u in sim.units:
+		if u.dead or u.ragdolled:
+			continue
+		if u.walk < 0.35:
+			if _step_t.has(u.id):
+				_step_t[u.id] = 1.0
+			continue
+		var d: float = cam_pos.distance_to(u.pos)
+		if d > 26.0:
+			continue
+		var t: float = float(_step_t.get(u.id, 1.0)) - delta * (1.6 + u.speed * 0.22)
+		if t <= 0.0:
+			t = 1.0
+			if _step_voices < 4:
+				_step_voices += 1
+				FX.play_at(self, "step", u.pos, -13.0 - clampf(d * 0.25, 0.0, 8.0), randf_range(0.88, 1.16), 26.0)
+		_step_t[u.id] = t
+	# rounds cracking past the camera
+	if _crack_cd > 0.0:
+		return
+	for b in sim.bullets:
+		if not b.alive:
+			continue
+		var seg: Vector3 = b.pos - b.prev
+		var l2: float = seg.length_squared()
+		if l2 < 0.0001:
+			continue
+		var k: float = clampf((cam_pos - b.prev).dot(seg) / l2, 0.0, 1.0)
+		var closest: Vector3 = b.prev + seg * k
+		if cam_pos.distance_squared_to(closest) < 6.25:
+			FX.play_at(self, "crack", closest, -7.0, randf_range(0.94, 1.1), 40.0)
+			_crack_cd = 0.1
+			break
+
 # ---------------------------------------------------------------- sim events
 
 func _on_fired(unit, muzzle_pos: Vector3, dirs: Array, weapon: Dictionary) -> void:
@@ -492,22 +629,46 @@ func _on_bullet_hit(unit, zone: String, point: Vector3, dir: Vector3, _damage: f
 		var lat: float = (point.x - unit.pos.x) * cos(unit.yaw) - (point.z - unit.pos.z) * sin(unit.yaw)
 		part = "upperarm_r" if lat > 0.0 else "upperarm_l"
 	v.add_wound(part, point, dir)
+	# remember it: if he dies, these holes are carried onto the body
+	var marks: Array = _wound_marks.get(unit.id, [])
+	if marks.size() < 12:
+		marks.append({"part": part, "point": point, "dir": dir, "damage": 34.0})
+		_wound_marks[unit.id] = marks
 	fx.blood_burst(point, dir, 6 if zone == "head" else 4)
 	if zone == "head":
 		fx.blood_mist(point, dir)
 
 func _on_wall_impact(point: Vector3, normal: Vector3) -> void:
 	fx.wall_hit(point, normal)
+	if camera == null or _impact_voices >= 5:
+		return
+	var d: float = camera.global_position.distance_to(point)
+	if d > 44.0:
+		return
+	_impact_voices += 1
+	FX.play_at(self, "impact", point, -7.0 - clampf(d * 0.16, 0.0, 12.0), randf_range(0.88, 1.14), 44.0)
+	# a minority of strikes skip off instead of burying themselves
+	if randf() < 0.13:
+		FX.play_at(self, "ricochet", point, -11.0 - clampf(d * 0.2, 0.0, 10.0), randf_range(0.82, 1.18), 52.0)
 
 func _on_unit_died(unit) -> void:
 	fx.blood_pool(unit.pos, 1.0)
+	_step_t.erase(unit.id)
+	_trail_t.erase(unit.id)
+	_wound_marks.erase(unit.id)
+	if camera != null:
+		var gd: float = camera.global_position.distance_to(unit.pos)
+		if gd < 38.0:
+			FX.play_at(self, "grunt", unit.pos + Vector3(0, 1.1, 0), -8.0 - clampf(gd * 0.16, 0.0, 10.0), randf_range(0.86, 1.12), 38.0)
 	if corpses != null and camera != null and corpses.wants(unit.pos, camera.global_position):
 		var dir: Vector3 = unit.fall_dir
 		# The round that killed it: a fifth of deaths take the head, the rest
 		# fold the body around a torso hit.
 		var zone := "head" if randf() < 0.2 else "torso"
-		corpses.spawn(unit.pos, unit.yaw, unit.team, dir, zone, 1.0 + randf() * 0.5)
-		unit.ragdolled = true
+		var marks: Array = _wound_marks.get(unit.id, [])
+		_wound_marks.erase(unit.id)
+		var body = corpses.spawn(unit.pos, unit.yaw, unit.team, dir, zone, 1.0 + randf() * 0.5, marks)
+		unit.ragdolled = body != null
 		var old = views.get(unit.id)
 		if old != null:
 			if is_instance_valid(old):
@@ -533,7 +694,16 @@ func _sync_hud(force: bool) -> void:
 		"speed": speed,
 		"running": sim.running,
 		"armed": armed_key,
+		"formation": formation,
+		"focus": focus_mode,
+		"hold_fire": _selection_holds_fire(),
 	}, force)
+
+func _selection_holds_fire() -> bool:
+	for u in selected:
+		if not u.dead and u.hold_fire:
+			return true
+	return false
 
 func unit_counts() -> Dictionary:
 	var out = {}

@@ -1700,6 +1700,16 @@ func set_ai(on: bool) -> void:
 ## so it reads as a hole with a torn rim and a ring of blood soak, instead of
 ## the old dark pellet sitting proud of the body. It follows the part it hit
 ## because it is parented to that rigid body.
+## Put a hole on a body without dealing damage, for marks that already happened
+## while the soldier was alive and should still be there when he drops.
+func mark_wound(part_name: String, world_pos: Vector3, dir: Vector3, damage := 34.0) -> void:
+	if not parts.has(part_name):
+		return
+	var body = parts[part_name]
+	if body == null:
+		return
+	_add_wound(body, world_pos, dir, damage, false)
+
 func _add_wound(body: RigidBody3D, world_pos: Vector3, dir: Vector3, dmg := 30.0,
 		allow_exit := true, size_mul := 1.0) -> void:
 	if body == null or _wound_mats.is_empty():

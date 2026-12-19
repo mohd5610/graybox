@@ -103,7 +103,11 @@ Esc cancels it.
   keeps bleeding where it lies. Pause freezes the ragdolls mid-fall, and a
   resting corpse stops simulating after a few seconds. Twelve ragdolls are
   allowed at once and they age out, so a long fight cannot grow the scene;
-  deaths beyond that budget keep the cheap posed collapse.
+  deaths beyond that budget keep the cheap posed collapse. The holes the
+  soldier collected while he was alive are carried onto the corpse, so the
+  body that drops is the body that was shot, not a fresh one with a single
+  wound. A soldier dragging himself along on his belly leaves a trail of blood
+  behind him.
 
 ### Wounds, cover and soldier AI
 
@@ -183,6 +187,60 @@ direction and the death fall - and the combinations of those inputs are what
 produce the visible variety. That keeps every state correct at any blend
 weight and costs no memory per soldier, which a thousand baked clips would not.
 
+### Terrain, height and routing
+
+The map is not flat any more. Every point on it reports the surface a soldier
+could stand on: the floor, the walkable deck above the ramp, or the ramp
+itself, which is an analytic slope rather than a stack of steps. Soldiers snap
+onto whatever they can step up onto, refuse a step taller than 0.42 m, and fall
+with gravity when they walk off a ledge, so the deck is somewhere you can
+actually get to and hold.
+
+Movement uses a 43 x 43 navigation grid sampled from the same surfaces, with
+A* over it. A soldier that cannot see where it wants to go walks a route
+instead: around a block, up the ramp, along the deck. If a route stops making
+progress it replans on a budget, so a stuck soldier costs a couple of route
+searches a second rather than a frame spike.
+
+### Squad orders
+
+Whatever is selected takes orders from the SQUAD row in the spawn panel:
+
+- Formation: LINE, BOX or WEDGE. The group keeps that shape when it moves,
+  oriented on the direction of travel, so a squad arrives as a line across the
+  approach instead of a clump.
+- Hold fire: the selection stops shooting but keeps aiming, tracking and
+  taking cover. Useful for walking a squad into position without starting the
+  fight.
+- Focus: press it, then click an enemy. The selection hunts that soldier
+  specifically, looking for him first even when somebody else is closer, and
+  dropping the order if he dies.
+
+Keys: F cycles formation, H toggles hold fire, T arms focus.
+
+### Suppression, frags and blast
+
+Rounds that crack into cover beside a soldier pin him: suppression builds from
+nearby impacts and hits, decays once the fire slackens, widens his cone, and
+puts him behind cover. A suppressed squad stops shooting straight, which is
+what makes a base of fire worth setting up.
+
+Soldiers carry one frag. When an enemy has been out of sight behind cover for
+a moment and is between 6 and 21 m away, they lob it: a real ballistic arc
+solved for the range, a short fuse, then a 5.2 m blast that damages by
+falloff, rattles everyone nearby and throws the familiar dust and fire. Blast
+hurts friends at reduced damage, so a frag into a melee is a bad idea.
+
+### Audio
+
+Every sound is synthesised at load, no asset files. Gunfire is distance
+attenuated and pitched per shot, the shotgun booms lower. On top of that:
+rounds biting concrete, the occasional ricochet whine, the supersonic crack of
+a round passing the camera, death grunts, bootfalls for soldiers walking near
+the camera, and a looped bed of distant war under the whole battle. Impact,
+ricochet, grunt, crack and footstep are played in world space through
+positional players, so you hear which side of you the fighting is on.
+
 ### Adding a unit
 
 Add an entry to `UNITS` and `WEAPONS` in `scripts/war/war_data.gd` and list
@@ -191,9 +249,11 @@ with no other changes.
 
 ### Tests
 
-- `godot --headless --path . -- --warsmoke` runs 49 simulation checks: data
+- `godot --headless --path . -- --warsmoke` runs 65 simulation checks: data
   integrity, spawning, movement, projectile flight, wall and line-of-sight
-  blocking, pause and time scale, selection, casualties and performance.
+  blocking, pause and time scale, selection, casualties, terrain and routing,
+  squad orders, frags, suppression, wounds carried onto corpses and
+  performance.
 - `godot --path . -- --vt --scene all` captures menu, map, battle and HUD
   screenshots into `/tmp/shots` (needs a display; use `xvfb-run` on a server).
 
