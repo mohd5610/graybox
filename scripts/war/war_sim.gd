@@ -26,6 +26,12 @@ const RETARGET_EVERY = 0.32
 const CELL = 1.0
 const INV_CELL = 1.0 / 1.0
 const SIGHT = 46.0
+## A soldier can step up this much without it counting as a wall, which is what
+## makes the stepped ramp on the map walkable.
+const STEP_UP = 0.42
+const NAV_CELL = 1.0
+const NAV_MIN = -21.5
+const NAV_N = 43
 const NEIGH_X = [0, 1, -1, 0, 0]
 const NEIGH_Z = [0, 0, 0, 1, -1]
 
@@ -94,6 +100,17 @@ class Unit:
 	var side_t = 0.0             # sidestep timer, used to walk around a wall
 	var side_dir = Vector3.ZERO
 	var hit_zone = ""            # last place a round landed, for hit reactions
+	# --- ground and routing
+	var vy = 0.0                 # vertical speed, so stepping off the deck is a fall
+	var path: Array = []         # planned route around the map, in world points
+	var path_i = 0               # which waypoint is next
+	var path_goal = null         # the goal this route was planned for
+	var path_t = 0.0             # cool-down before this soldier may plan again
+	var stuck_t = 0.0            # how long it has wanted to move and not moved
+	var best_goal = null         # goal the progress watch is measuring against
+	var best_d = 0.0             # closest this soldier has come to that goal
+	var no_prog_t = 0.0          # time since it last got closer
+	var ground_y = 0.0           # cached ground height under this soldier
 
 class Bullet:
 	var pos = Vector3.ZERO
@@ -127,6 +144,23 @@ var _corpses: Array = []
 var _unit_by_id: Dictionary = {}
 # cover searches are the only expensive part of wounds, so a few run per tick
 var _cover_budget := 0
+# route searches are rarer still: only soldiers that are actually blocked ask
+var _path_budget := 0
+var walk_boxes: Array = []
+## Sloped walkable surfaces from the map: {x0,x1,z0,z1,h0,h1}. The ramp is one
+## of these, so soldiers can walk up it instead of treating it as a wall.
+var slopes: Array = []
+var _sl := PackedFloat32Array()
+var _sl_n := 0
+# walkable surfaces flattened as x0,x1,z0,z1,top: the ground query runs for
+# every soldier every tick, and packed floats are far cheaper than dictionaries
+var _wb := PackedFloat32Array()
+var _wb_n := 0
+var _wb_min := Vector3.ZERO
+var _wb_max := Vector3.ZERO
+var _nav_h := PackedFloat32Array()
+var _nav_ok := PackedByteArray()
+var _nav_ready := false
 
 func _init() -> void:
 	rng.randomize()
@@ -183,13 +217,15 @@ func spawn(unit_key: String, team: String, order: String, at: Vector3, count: in
 
 ## Nudge a spawn point out of walls and other soldiers.
 func _free_spot(p: Vector3, radius: float) -> Vector3:
-	var out = Vector3(p.x, 0.0, p.z)
-	out = _clamp_map(out)
+	_ensure_terrain()
+	var out = _clamp_map(Vector3(p.x, p.y, p.z))
+	out.y = ground_h(out.x, out.z, p.y)
 	for attempt in 6:
 		if _spot_is_clear(out, radius):
 			return out
 		var ang = float(attempt) * 1.7 + 0.5
 		out = _clamp_map(out + Vector3(cos(ang), 0.0, sin(ang)) * 0.9)
+		out.y = ground_h(out.x, out.z, p.y)
 	return out
 
 func _spot_is_clear(p: Vector3, radius: float) -> bool:
@@ -203,12 +239,130 @@ func _spot_is_clear(p: Vector3, radius: float) -> bool:
 	return true
 
 func _clamp_map(p: Vector3) -> Vector3:
-	return Vector3(clampf(p.x, -20.9, 20.9), 0.0, clampf(p.z, -20.9, 20.9))
+	return Vector3(clampf(p.x, -20.9, 20.9), p.y, clampf(p.z, -20.9, 20.9))
+
+# ---------------------------------------------------------------- terrain
+
+## Build the walkable surface list and the navigation grid. Called lazily so a
+## test that sets `boxes` by hand still gets terrain.
+func _ensure_terrain() -> void:
+	if _nav_ready:
+		return
+	_nav_ready = true
+	walk_boxes.clear()
+	for box in boxes:
+		if box.get("walk", false):
+			walk_boxes.append(box)
+	_wb_min = Vector3(999.0, 0.0, 999.0)
+	_wb_max = Vector3(-999.0, 0.0, -999.0)
+	_sl.resize(maxi(1, slopes.size() * 6))
+	_sl_n = 0
+	for r in slopes:
+		var so: int = _sl_n * 6
+		_sl[so] = float(r.x0)
+		_sl[so + 1] = float(r.x1)
+		_sl[so + 2] = float(r.z0)
+		_sl[so + 3] = float(r.z1)
+		_sl[so + 4] = float(r.h0)
+		_sl[so + 5] = float(r.h1)
+		_wb_min.x = minf(_wb_min.x, _sl[so])
+		_wb_min.z = minf(_wb_min.z, _sl[so + 2])
+		_wb_max.x = maxf(_wb_max.x, _sl[so + 1])
+		_wb_max.z = maxf(_wb_max.z, _sl[so + 3])
+		_sl_n += 1
+	_wb.resize(maxi(1, boxes.size() * 5))
+	_wb_n = 0
+	for box in boxes:
+		if not box.get("walk", false):
+			continue
+		var lo: Vector3 = box.min
+		var hi: Vector3 = box.max
+		var o: int = _wb_n * 5
+		_wb[o] = lo.x
+		_wb[o + 1] = hi.x
+		_wb[o + 2] = lo.z
+		_wb[o + 3] = hi.z
+		_wb[o + 4] = hi.y
+		_wb_min.x = minf(_wb_min.x, lo.x)
+		_wb_min.z = minf(_wb_min.z, lo.z)
+		_wb_max.x = maxf(_wb_max.x, hi.x)
+		_wb_max.z = maxf(_wb_max.z, hi.z)
+		_wb_n += 1
+	_nav_h.resize(NAV_N * NAV_N)
+	_nav_ok.resize(NAV_N * NAV_N)
+	for cz in NAV_N:
+		for cx in NAV_N:
+			var i: int = cz * NAV_N + cx
+			var x: float = NAV_MIN + (float(cx) + 0.5) * NAV_CELL
+			var z: float = NAV_MIN + (float(cz) + 0.5) * NAV_CELL
+			var h: float = support_h(x, z)
+			_nav_h[i] = h
+			_nav_ok[i] = 0 if _solid(Vector3(x, h, z), 0.34) else 1
+
+## Highest walkable surface at x,z, ignoring whether anyone could climb there.
+func support_h(x: float, z: float) -> float:
+	if _wb_n == 0 or x < _wb_min.x or x > _wb_max.x or z < _wb_min.z or z > _wb_max.z:
+		return 0.0
+	var h := 0.0
+	var i := 0
+	var stop: int = _wb_n * 5
+	while i < stop:
+		if x >= _wb[i] and x <= _wb[i + 1] and z >= _wb[i + 2] and z <= _wb[i + 3]:
+			var t: float = _wb[i + 4]
+			if t > h:
+				h = t
+		i += 5
+	var j := 0
+	var sl_stop: int = _sl_n * 6
+	while j < sl_stop:
+		# a few centimetres of skin so a soldier standing right on the
+		# seam of the ramp counts as on the ramp instead of flickering
+		# between the slope and the floor
+		if x >= _sl[j] - 0.06 and x <= _sl[j + 1] + 0.06 and z >= _sl[j + 2] - 0.06 and z <= _sl[j + 3] + 0.06:
+			var span: float = maxf(0.0001, _sl[j + 1] - _sl[j])
+			var st: float = clampf((x - _sl[j]) / span, 0.0, 1.0)
+			var sh: float = lerpf(_sl[j + 4], _sl[j + 5], st)
+			if sh > h:
+				h = sh
+		j += 6
+	return h
+
+## The ground a soldier at foot height `foot` is standing on: the highest
+## walkable surface it could have stepped up onto.
+func ground_h(x: float, z: float, foot: float = 0.0) -> float:
+	if _wb_n == 0 or x < _wb_min.x or x > _wb_max.x or z < _wb_min.z or z > _wb_max.z:
+		return 0.0
+	var reach: float = foot + STEP_UP + 0.02
+	var h := 0.0
+	var i := 0
+	var stop: int = _wb_n * 5
+	while i < stop:
+		if x >= _wb[i] and x <= _wb[i + 1] and z >= _wb[i + 2] and z <= _wb[i + 3]:
+			var t: float = _wb[i + 4]
+			if t <= reach and t > h:
+				h = t
+		i += 5
+	var j := 0
+	var sl_stop: int = _sl_n * 6
+	while j < sl_stop:
+		# a few centimetres of skin so a soldier standing right on the
+		# seam of the ramp counts as on the ramp instead of flickering
+		# between the slope and the floor
+		if x >= _sl[j] - 0.06 and x <= _sl[j + 1] + 0.06 and z >= _sl[j + 2] - 0.06 and z <= _sl[j + 3] + 0.06:
+			var span: float = maxf(0.0001, _sl[j + 1] - _sl[j])
+			var st: float = clampf((x - _sl[j]) / span, 0.0, 1.0)
+			var sh: float = lerpf(_sl[j + 4], _sl[j + 5], st)
+			if sh <= reach and sh > h:
+				h = sh
+		j += 6
+	return h
 
 # ---------------------------------------------------------------- stepping
 
 func step(dt: float) -> void:
+	_ensure_terrain()
 	_cover_budget = 3
+	_path_budget = 2
 	sim_time += dt
 	_rebuild_grid()
 	for u in units:
@@ -325,12 +479,40 @@ func _tick_unit(u, dt: float) -> void:
 			goal = t.pos + away * (float(u.weapon.range) * 0.55) + side * (7.0 * side_sign)
 			want_speed = 1.12
 
+	# --- routing: if a route is already planned for this goal, walk it
+	var wanted := false
+	if goal != null:
+		if u.path_goal != null and _flat_dist(goal, u.path_goal) > 2.5:
+			u.path.clear()
+			u.path_i = 0
+			u.path_goal = null
+		# a waypoint only counts as reached when it is at the soldier's own
+		# height: two points can be a metre apart on the map and a storey apart
+		# in the world, and skipping the climb is how a route falls apart
+		while u.path_i < u.path.size():
+			var wp: Vector3 = u.path[u.path_i]
+			var near: float = 0.95 if u.path_i == u.path.size() - 1 else 0.48
+			if _flat_dist(u.pos, wp) < near and absf(wp.y - u.pos.y) < 0.28:
+				u.path_i += 1
+			else:
+				break
+		if u.path_i >= u.path.size():
+			u.path.clear()
+			u.path_i = 0
+			u.path_goal = null
+		if not u.path.is_empty():
+			goal = u.path[u.path_i]
+
 	var moving = false
 	var move_dir = Vector3.ZERO
 	if goal != null:
 		var delta: Vector3 = goal - u.pos
 		delta.y = 0.0
-		if delta.length() > 0.6:
+		# a waypoint is a place to stand on, so close the last few centimetres
+		# of it; a plain move order is fine to leave a step short
+		var reach_ok: float = 0.06 if not u.path.is_empty() else 0.25
+		if delta.length() > reach_ok:
+			wanted = true
 			move_dir = _steer(u, delta.normalized(), dt)
 			moving = move_dir.length() > 0.01
 	if moving:
@@ -343,6 +525,61 @@ func _tick_unit(u, dt: float) -> void:
 		u.walk = minf(1.0, u.walk + dt * 4.0)
 	else:
 		u.walk = maxf(0.0, u.walk - dt * 5.0)
+
+	# --- ground: stand on the surface under the feet, fall off ledges. A soldier
+	# that did not move this tick is already standing on the right surface.
+	var gh: float = u.ground_y
+	if moving or u.vy != 0.0 or absf(u.pos.y - gh) > 0.001:
+		gh = ground_h(u.pos.x, u.pos.z, u.pos.y)
+	u.ground_y = gh
+	if u.pos.y > gh + 0.02:
+		u.vy -= 22.0 * dt
+		u.pos.y = maxf(gh, u.pos.y + u.vy * dt)
+		if u.pos.y <= gh + 0.001:
+			u.pos.y = gh
+			u.vy = 0.0
+	else:
+		u.pos.y = gh
+		u.vy = 0.0
+
+	# --- blocked: a soldier that wants to move and makes no ground is walking
+	# into a wall corner, so it plans a route around it instead of grinding
+	if wanted:
+		# Progress is measured against the best distance reached so far, not the
+		# distance travelled this tick: a soldier sawing back and forth against
+		# a wall has moved plenty and got nowhere at all.
+		if u.best_goal == null or _flat_dist(goal, u.best_goal) > 1.5:
+			u.best_goal = goal
+			u.best_d = _flat_dist(goal, u.pos)
+			u.no_prog_t = 0.0
+		var d_now: float = _flat_dist(goal, u.pos)
+		if d_now < u.best_d - 0.08:
+			u.best_d = d_now
+			u.no_prog_t = 0.0
+		else:
+			u.no_prog_t += dt
+		u.stuck_t = u.no_prog_t
+	else:
+		u.stuck_t = 0.0
+		u.no_prog_t = 0.0
+		u.best_goal = null
+	u.path_t = maxf(0.0, u.path_t - dt)
+	# a soldier that stops making progress on a route has lost the route
+	if u.no_prog_t > 1.2 and not u.path.is_empty():
+		u.path.clear()
+		u.path_i = 0
+		u.path_goal = null
+		u.stuck_t = 0.0
+	if u.no_prog_t > 0.7 and u.path.is_empty() and u.path_t <= 0.0 and goal != null:
+		u.path_t = 1.4
+		if _path_budget > 0:
+			_path_budget -= 1
+			var route: Array = find_path(u.pos, goal)
+			if route.size() > 1:
+				u.path = route
+				u.path_i = 1
+				u.path_goal = goal
+				u.stuck_t = 0.0
 
 	# A push that makes no ground is walking into a wall. Sidestep along it for
 	# a moment so the soldier works its way around instead of grinding in place.
@@ -404,6 +641,9 @@ func _tick_unit(u, dt: float) -> void:
 			if clear:
 				_shoot(u, t)
 
+func _flat_dist(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
 func _steer(u, dir: Vector3, dt: float) -> Vector3:
 	var out = dir
 	# Separation from close neighbours. Dense crowds are the expensive case, so
@@ -458,18 +698,30 @@ func _steer(u, dir: Vector3, dt: float) -> Vector3:
 func _slide(u, from: Vector3, to: Vector3) -> Vector3:
 	var r: float = u.radius
 	var p: Vector3 = from
-	if not _solid(Vector3(to.x, 0.0, from.z), r):
+	if not _solid(Vector3(to.x, from.y, from.z), r) and _can_step(from.y, to.x, from.z):
 		p.x = to.x
-	if not _solid(Vector3(p.x, 0.0, to.z), r):
+	if not _solid(Vector3(p.x, from.y, to.z), r) and _can_step(from.y, p.x, to.z):
 		p.z = to.z
-	return Vector3(p.x, 0.0, p.z)
+	return Vector3(p.x, from.y, p.z)
 
-## True when a standing soldier centred here would be inside a solid prop.
+## A surface more than a step above the feet is a face to walk around, not
+## through. This is what stops soldiers climbing the deck's side wall while
+## still letting them walk the ramp.
+func _can_step(foot: float, x: float, z: float) -> bool:
+	return support_h(x, z) <= foot + STEP_UP + 0.02
+
+## True when a standing soldier centred here, with its feet at p.y, would be
+## inside a solid prop. Steps within reach are not walls, and a prop that
+## starts above the soldier's head is something to walk under.
 func _solid(p: Vector3, r: float) -> bool:
 	for box in boxes:
 		var lo: Vector3 = box.min
 		var hi: Vector3 = box.max
-		if hi.y <= WALK_OVER_H:
+		if hi.y <= p.y + WALK_OVER_H:
+			continue
+		if lo.y > p.y + BODY_TOP:
+			continue
+		if hi.y <= p.y + STEP_UP and box.get("walk", false):
 			continue
 		if p.x > lo.x - r and p.x < hi.x + r and p.z > lo.z - r and p.z < hi.z + r:
 			return true
@@ -477,7 +729,7 @@ func _solid(p: Vector3, r: float) -> bool:
 
 ## Nearest solid box along a segment, as {t, point, normal}, or {} when clear.
 ## `min_height` skips props low enough for a walking soldier to ignore.
-func _segment_boxes(from: Vector3, to: Vector3, min_height = -1.0) -> Dictionary:
+func _segment_boxes(from: Vector3, to: Vector3, min_height = -1.0, climb = -1.0) -> Dictionary:
 	var best := {}
 	var best_t: float = 2.0
 	var d: Vector3 = to - from
@@ -485,6 +737,8 @@ func _segment_boxes(from: Vector3, to: Vector3, min_height = -1.0) -> Dictionary
 		var lo: Vector3 = box.min
 		var hi: Vector3 = box.max
 		if min_height > 0.0 and hi.y <= min_height:
+			continue
+		if climb >= 0.0 and hi.y <= climb + STEP_UP and box.get("walk", false):
 			continue
 		var tmin: float = 0.0
 		var tmax: float = 1.0
@@ -856,6 +1110,199 @@ func _die(u, killer_team: String, dir: Vector3, killer_id = 0) -> void:
 	unit_died.emit(u)
 
 # ---------------------------------------------------------------- queries
+
+# ---------------------------------------------------------------- routing
+
+func _nav_cell_of(p: Vector3) -> Vector2i:
+	return Vector2i(
+		clampi(floori((p.x - NAV_MIN) / NAV_CELL), 0, NAV_N - 1),
+		clampi(floori((p.z - NAV_MIN) / NAV_CELL), 0, NAV_N - 1))
+
+func _nav_centre(c: Vector2i) -> Vector3:
+	var i: int = c.y * NAV_N + c.x
+	return Vector3(NAV_MIN + (float(c.x) + 0.5) * NAV_CELL, _nav_h[i], NAV_MIN + (float(c.y) + 0.5) * NAV_CELL)
+
+## Nearest walkable cell to `c`, searched in rings so a point inside a prop
+## still gets a route instead of giving up.
+func _nav_nearest(c: Vector2i) -> Vector2i:
+	if _nav_ok[c.y * NAV_N + c.x] == 1:
+		return c
+	for r in range(1, 4):
+		var best := Vector2i(-1, -1)
+		var best_d := 999.0
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dz) != r:
+					continue
+				var nx: int = c.x + dx
+				var nz: int = c.y + dz
+				if nx < 0 or nz < 0 or nx >= NAV_N or nz >= NAV_N:
+					continue
+				if _nav_ok[nz * NAV_N + nx] == 0:
+					continue
+				var d: float = float(dx * dx + dz * dz)
+				if d < best_d:
+					best_d = d
+					best = Vector2i(nx, nz)
+		if best.x >= 0:
+			return best
+	return Vector2i(-1, -1)
+
+## Nearest walkable cell that is at about the height the soldier is standing at.
+## A cell whose surface is a storey above its feet is the middle of a ramp, not
+## a place to start a route from.
+func _nav_nearest_at(c: Vector2i, foot: float) -> Vector2i:
+	for r in range(0, 5):
+		var best := Vector2i(-1, -1)
+		var best_d := 999.0
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if r > 0 and absi(dx) != r and absi(dz) != r:
+					continue
+				var nx: int = c.x + dx
+				var nz: int = c.y + dz
+				if nx < 0 or nz < 0 or nx >= NAV_N or nz >= NAV_N:
+					continue
+				var ni: int = nz * NAV_N + nx
+				if _nav_ok[ni] == 0:
+					continue
+				if absf(_nav_h[ni] - foot) > STEP_UP + 0.05:
+					continue
+				var d: float = float(dx * dx + dz * dz)
+				if d < best_d:
+					best_d = d
+					best = Vector2i(nx, nz)
+		if best.x >= 0:
+			return best
+	return _nav_nearest(c)
+
+## True when a soldier could walk the straight line between two points, with the
+## height allowed to change gently along the way. Used to skip a route that is
+## no better than walking straight at the goal.
+func nav_clear(a: Vector3, b: Vector3) -> bool:
+	var d: Vector3 = b - a
+	d.y = 0.0
+	var len: float = d.length()
+	if len < 0.01:
+		return true
+	var steps: int = maxi(1, int(ceil(len / 0.7)))
+	# height is measured as the surface underfoot, so a route that would have to
+	# climb a wall or drop off a ledge is rejected here
+	var prev_h: float = a.y
+	for i in range(1, steps + 1):
+		var t: float = float(i) / float(steps)
+		var x: float = a.x + d.x * t
+		var z: float = a.z + d.z * t
+		var h: float = support_h(x, z)
+		if absf(h - prev_h) > STEP_UP + 0.02:
+			return false
+		if _solid(Vector3(x, h, z), 0.3):
+			return false
+		prev_h = h
+	return true
+
+const NAV_DX = [1, -1, 0, 0, 1, 1, -1, -1]
+const NAV_DZ = [0, 0, 1, -1, 1, -1, 1, -1]
+
+## A* over the navigation grid. Returns world-space waypoints from just after
+## `from` up to `to`, or an empty array when no route is needed or found.
+func find_path(from: Vector3, to: Vector3) -> Array:
+	var out: Array = []
+	_ensure_terrain()
+	if nav_clear(from, to):
+		return out
+	var a: Vector2i = _nav_nearest_at(_nav_cell_of(from), from.y)
+	var b: Vector2i = _nav_nearest(_nav_cell_of(to))
+	if a.x < 0 or b.x < 0:
+		return out
+	var n: int = NAV_N * NAV_N
+	var start: int = a.y * NAV_N + a.x
+	var goal: int = b.y * NAV_N + b.x
+	if start == goal:
+		return out
+	var g := PackedFloat32Array()
+	g.resize(n)
+	g.fill(INF)
+	var f := PackedFloat32Array()
+	f.resize(n)
+	f.fill(INF)
+	var came := PackedInt32Array()
+	came.resize(n)
+	came.fill(-1)
+	var closed := PackedByteArray()
+	closed.resize(n)
+	var open: Array = [start]
+	g[start] = 0.0
+	f[start] = _nav_h_cost(a, b)
+	var best_node := start
+	var best_h := f[start]
+	var guard := 0
+	while not open.is_empty() and guard < 1400:
+		guard += 1
+		# pop the lowest f
+		var bi := 0
+		var bf: float = f[open[0]]
+		for i in range(1, open.size()):
+			var fi: float = f[open[i]]
+			if fi < bf:
+				bf = fi
+				bi = i
+		var cur: int = open[bi]
+		open.remove_at(bi)
+		if cur == goal:
+			break
+		if closed[cur] == 1:
+			continue
+		closed[cur] = 1
+		if bf < best_h:
+			best_h = bf
+			best_node = cur
+		var cx: int = cur % NAV_N
+		var cz: int = cur / NAV_N
+		var hc: float = _nav_h[cur]
+		for k in 8:
+			var nx: int = cx + NAV_DX[k]
+			var nz: int = cz + NAV_DZ[k]
+			if nx < 0 or nz < 0 or nx >= NAV_N or nz >= NAV_N:
+				continue
+			var ni: int = nz * NAV_N + nx
+			if _nav_ok[ni] == 0 or closed[ni] == 1:
+				continue
+			if absf(_nav_h[ni] - hc) > STEP_UP + 0.02:
+				continue
+			if k >= 4:
+				# no cutting a corner between two solid cells
+				if _nav_ok[cz * NAV_N + nx] == 0 or _nav_ok[nz * NAV_N + cx] == 0:
+					continue
+			var step: float = NAV_CELL if k < 4 else NAV_CELL * 1.4142
+			var ng: float = g[cur] + step
+			if ng >= g[ni]:
+				continue
+			g[ni] = ng
+			f[ni] = ng + _nav_h_cost(Vector2i(nx, nz), b)
+			came[ni] = cur
+			open.append(ni)
+	# reconstruct, prefer the goal, else the closest cell we reached
+	var end: int = goal if came[goal] >= 0 else best_node
+	if end == start:
+		return out
+	var chain: Array = []
+	var node: int = end
+	var safety := 0
+	while node != start and node >= 0 and safety < n:
+		safety += 1
+		chain.push_front(node)
+		node = came[node]
+	for idx in chain:
+		out.append(_nav_centre(Vector2i(idx % NAV_N, idx / NAV_N)))
+	out.append(Vector3(to.x, support_h(to.x, to.z), to.z))
+	return out
+
+func _nav_h_cost(a: Vector2i, b: Vector2i) -> float:
+	var dx: int = absi(a.x - b.x)
+	var dz: int = absi(a.y - b.y)
+	var lo: int = mini(dx, dz)
+	return (float(dx + dz) + (1.4142 - 2.0) * float(lo)) * NAV_CELL
 
 func _rebuild_grid() -> void:
 	for cell in _grid_cells:

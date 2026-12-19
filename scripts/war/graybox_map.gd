@@ -10,6 +10,8 @@ var _mats: Dictionary = {}
 ## Axis-aligned bounds of every solid prop, used by the simulation for
 ## deterministic collision, line of sight and bullet impacts.
 var colliders: Array = []
+## Sloped walkable surfaces: {x0,x1,z0,z1,h0,h1}, height linear along x.
+var ramps: Array = []
 
 func _mat(c: Color, rough = 0.9) -> StandardMaterial3D:
 	var key = "%s_%s" % [c.to_html(), rough]
@@ -21,7 +23,9 @@ func _mat(c: Color, rough = 0.9) -> StandardMaterial3D:
 		_mats[key] = m
 	return _mats[key]
 
-func _box(center: Vector3, size: Vector3, col: Color, rot = Vector3.ZERO, collide = true) -> MeshInstance3D:
+## A solid box. `walk` marks the top of the box as a surface a soldier can
+## stand on, which is how the deck and the steps of the ramp work.
+func _box(center: Vector3, size: Vector3, col: Color, rot = Vector3.ZERO, collide = true, walk = false) -> MeshInstance3D:
 	var mi = MeshInstance3D.new()
 	var bm = BoxMesh.new()
 	bm.size = size
@@ -36,7 +40,7 @@ func _box(center: Vector3, size: Vector3, col: Color, rot = Vector3.ZERO, collid
 		var ex = Vector3(absf(b.x.x) * h.x + absf(b.y.x) * h.y + absf(b.z.x) * h.z,
 			absf(b.x.y) * h.x + absf(b.y.y) * h.y + absf(b.z.y) * h.z,
 			absf(b.x.z) * h.x + absf(b.y.z) * h.y + absf(b.z.z) * h.z)
-		colliders.append({"min": center - ex, "max": center + ex})
+		colliders.append({"min": center - ex, "max": center + ex, "walk": walk})
 		var body = StaticBody3D.new()
 		body.collision_layer = 1
 		body.collision_mask = 0
@@ -181,25 +185,42 @@ func _build_helipad(at: Vector3) -> void:
 
 # ---------------------------------------------------------------- ramp
 
-func _build_ramp() -> void:
-	# raised deck in the north-west with a ramp down to the floor
-	var deck = Vector3(-17.0, 0, -15.5)
-	_box(deck + Vector3(0, 0.9, 0), Vector3(6.4, 1.8, 6.4), Color(0.40, 0.41, 0.43))
-	_box(deck + Vector3(0, 1.85, 0), Vector3(6.5, 0.12, 6.5), Color(0.30, 0.31, 0.33), Vector3.ZERO, false)
-	# railing posts on the deck
-	for i in 3:
-		_box(deck + Vector3(-3.0 + i * 3.0, 2.6, 3.0), Vector3(0.14, 1.4, 0.14), Color(0.2, 0.21, 0.23), Vector3.ZERO, false)
+## Raised deck in the north-west with a ramp down to the floor. The deck top is
+## a walkable surface and the ramp is an analytic slope rather than a stack of
+## boxes, so the simulation has real ground height there and soldiers can take
+## the high ground without a staircase's worth of collision.
+const DECK = Vector3(-17.0, 0, -15.5)
+const DECK_H = 1.8
+const RAMP_X0 = -13.8          # top of the ramp, at the deck edge
+const RAMP_X1 = -8.8           # bottom of the ramp, at the floor
+const RAMP_Z0 = -17.0
+const RAMP_Z1 = -14.0
 
-	var angle = deg_to_rad(19.0)
-	var length = 6.6
-	var mid = deck + Vector3(3.9, 0.9 - sin(angle) * length * 0.5, 0)
-	_box(mid, Vector3(length, 0.28, 3.0), Color(0.44, 0.45, 0.47), Vector3(0, 0, -angle))
-	# ramp side rails
-	_box(mid + Vector3(0, 0.55, 1.45), Vector3(length, 0.8, 0.1), Color(0.28, 0.29, 0.31), Vector3(0, 0, -angle), false)
-	_box(mid + Vector3(0, 0.55, -1.45), Vector3(length, 0.8, 0.1), Color(0.28, 0.29, 0.31), Vector3(0, 0, -angle), false)
+func _build_ramp() -> void:
+	_box(DECK + Vector3(0, DECK_H * 0.5, 0), Vector3(6.4, DECK_H, 6.4), Color(0.40, 0.41, 0.43), Vector3.ZERO, true, true)
+	_box(DECK + Vector3(0, DECK_H + 0.05, 0), Vector3(6.5, 0.1, 6.5), Color(0.30, 0.31, 0.33), Vector3.ZERO, false)
+	# low parapets make the deck cover instead of a diving board
+	_box(DECK + Vector3(-3.1, DECK_H + 0.55, 0), Vector3(0.2, 1.1, 6.4), Color(0.30, 0.31, 0.33))
+	_box(DECK + Vector3(0, DECK_H + 0.55, -3.1), Vector3(6.4, 1.1, 0.2), Color(0.30, 0.31, 0.33))
+	_box(DECK + Vector3(0, DECK_H + 0.55, 3.1), Vector3(6.4, 1.1, 0.2), Color(0.30, 0.31, 0.33))
+
+	# the ramp surface, as one slope the simulation and the mesh agree on
+	ramps.append({"x0": RAMP_X0, "x1": RAMP_X1, "z0": RAMP_Z0, "z1": RAMP_Z1, "h0": DECK_H, "h1": 0.0})
+	var run: float = RAMP_X1 - RAMP_X0
+	var rise: float = DECK_H
+	var length: float = sqrt(run * run + rise * rise)
+	var angle: float = -atan2(rise, -run)
+	var mid := Vector3((RAMP_X0 + RAMP_X1) * 0.5, DECK_H * 0.5, (RAMP_Z0 + RAMP_Z1) * 0.5)
+	_box(mid + Vector3(0, -0.16 * cos(angle), 0), Vector3(length, 0.3, RAMP_Z1 - RAMP_Z0),
+		Color(0.44, 0.45, 0.47), Vector3(0, 0, angle), false)
+	# side rails trace the slope so the ramp reads as a built piece
+	for side in [1.0, -1.0]:
+		_box(mid + Vector3(0, 0.5, side * ((RAMP_Z1 - RAMP_Z0) * 0.5 - 0.05)),
+			Vector3(length, 1.0, 0.1), Color(0.28, 0.29, 0.31), Vector3(0, 0, angle), false)
 
 func build() -> void:
 	colliders.clear()
+	ramps.clear()
 	_build_floor()
 	_build_walls()
 	_build_props()
@@ -210,4 +231,4 @@ func build() -> void:
 
 ## Flat point on the floor at `x,z` clamped inside the walls.
 static func clamp_to_map(p: Vector3) -> Vector3:
-	return Vector3(clampf(p.x, -HALF + 0.9, HALF - 0.9), 0.0, clampf(p.z, -HALF + 0.9, HALF - 0.9))
+	return Vector3(clampf(p.x, -HALF + 0.9, HALF - 0.9), p.y, clampf(p.z, -HALF + 0.9, HALF - 0.9))

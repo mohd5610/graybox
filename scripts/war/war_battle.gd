@@ -64,6 +64,7 @@ func setup(game_ui) -> void:
 
 	sim = SimScript.new()
 	sim.boxes = map.colliders
+	sim.slopes = map.ramps
 	avatar = AvatarScript.new()
 	avatar.name = "PlayerAvatar"
 	add_child(avatar)
@@ -183,13 +184,15 @@ func _update_camera_input(delta: float) -> void:
 			var dir = (right * move.x + forward * -move.y).normalized()
 			var speed = 4.7
 			var p: Vector3 = avatar.pos
-			var nx: Vector3 = Vector3(p.x + dir.x * speed * delta, 0.0, p.z)
+			var nx: Vector3 = Vector3(p.x + dir.x * speed * delta, p.y, p.z)
 			if not sim._solid(nx, 0.42):
 				p.x = nx.x
-			var nz: Vector3 = Vector3(p.x, 0.0, p.z + dir.z * speed * delta)
+			var nz: Vector3 = Vector3(p.x, p.y, p.z + dir.z * speed * delta)
 			if not sim._solid(nz, 0.42):
 				p.z = nz.z
 			p = MapScript.clamp_to_map(p)
+			# the player walks the same ground the soldiers do
+			p.y = sim.ground_h(p.x, p.z, p.y)
 			avatar.pos = p
 			avatar.advance(delta, true, atan2(-dir.x, -dir.z))
 			moved = true
@@ -316,6 +319,7 @@ func _move_selected(dest: Vector3) -> void:
 		var gz: float = float(i / cols) - (ceil(float(n) / cols) - 1.0) * 0.5
 		u.move_order = dest + Vector3(gx * spacing, 0.0, gz * spacing)
 		u.move_order = MapScript.clamp_to_map(u.move_order)
+		u.move_order.y = sim.ground_h(u.move_order.x, u.move_order.z, u.move_order.y)
 
 func _unit_at(screen_pos: Vector2):
 	var best = null
@@ -354,14 +358,24 @@ func _box_select(a: Vector2, b: Vector2) -> void:
 	if added > 0 or rect.size.length() > 0.0:
 		_sync_hud(true)
 
+## Where the cursor points in the world. Real surfaces are ray-cast, so
+## clicking the deck or a step lands on top of it instead of the floor beneath.
 func ground_point(screen_pos: Vector2) -> Variant:
 	var from = camera.project_ray_origin(screen_pos)
 	var dir = camera.project_ray_normal(screen_pos)
+	var q := PhysicsRayQueryParameters3D.create(from, from + dir * 400.0)
+	q.collision_mask = 1
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty():
+		var h: Vector3 = hit.position
+		var n: Vector3 = hit.normal
+		if n.y > 0.55:
+			return Vector3(h.x, h.y, h.z)
 	var plane = Plane(Vector3.UP, 0.0)
-	var hit = plane.intersects_ray(from, dir)
-	if hit == null:
+	var flat = plane.intersects_ray(from, dir)
+	if flat == null:
 		return null
-	return Vector3(hit.x, 0.0, hit.z)
+	return Vector3(flat.x, 0.0, flat.z)
 
 # ---------------------------------------------------------------- commands
 

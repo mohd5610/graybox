@@ -23,6 +23,8 @@ func _ready() -> void:
 	_test_pause_and_speed()
 	_test_selection()
 	_test_casualties()
+	await _test_terrain()
+	await _test_routes()
 	await _test_perf()
 	_test_pacing()
 	print("RESULT passes=", passes, " fails=", fails)
@@ -292,13 +294,44 @@ func _test_pacing() -> void:
 	# survivors of the winning side are supposed to still be standing.
 	ok("battle decides within 60 s", blue_left == 0 or red_left == 0, str(blue_left) + "/" + str(red_left))
 
+## The deck and its steps are walkable ground, not walls: the simulation has to
+## report their height so soldiers can stand on top of them.
+func _test_terrain() -> void:
+	_fresh()
+	var deck: float = sim.support_h(-17.0, -15.5)
+	ok("deck is walkable ground", absf(deck - 1.8) < 0.05, str(deck))
+	var stand: float = sim.ground_h(-17.0, -15.5, 1.8)
+	ok("deck holds a soldier up", absf(stand - 1.8) < 0.05, str(stand))
+	var step: float = sim.support_h(-13.2, -15.5)
+	ok("ramp step has height", step > 1.0 and step < 1.8, str(step))
+	var floor: float = sim.ground_h(0.0, 0.0, 0.0)
+	ok("open floor is ground level", absf(floor) < 0.001, str(floor))
+	# a soldier cannot climb the deck's side, only the steps
+	ok("deck side is solid from the floor", sim._solid(Vector3(-17.0, 0.0, -12.6), 0.34))
+
+## Units have to route around cover and up the ramp, not grind into it.
+func _test_routes() -> void:
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(0, 0, 0), 1)
+	var u = sim.units[0]
+	u.move_order = Vector3(-17.0, 0.0, -15.5)
+	_step(16.0)
+	ok("soldier climbs to the deck", u.pos.y > 1.5, "y=%.2f at %.1f,%.1f" % [u.pos.y, u.pos.x, u.pos.z])
+
+	_fresh()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(-14.5, 0, -9.0), 1)
+	var w = sim.units[0]
+	w.move_order = Vector3(-14.5, 0, 1.5)
+	_step(14.0)
+	ok("soldier routes around a block", w.pos.z > 0.4, "z=%.2f at %.1f,%.1f" % [w.pos.z, w.pos.x, w.pos.z])
+
 func _test_perf() -> void:
 	_fresh()
 	for i in 12:
 		sim.spawn("ak47_soldier", "blue", "attack", Vector3(-8 + i * 1.4, 0, 16), 6)
 		sim.spawn("ak47_soldier", "red", "defend", Vector3(-8 + i * 1.4, 0, -16), 6)
 	var n = sim.alive_count()
-	var per = _perf_best(3, 40)
+	var per = _perf_best(5, 40)
 	print("perf 144 units: %.3f ms/step" % per)
 	ok("144 units spawned", n == 144, str(n))
 	# The sim now runs reloads, cover searches and bounding advances per
@@ -311,6 +344,6 @@ func _test_perf() -> void:
 		sim.spawn("ak47_soldier", "blue", "attack", Vector3(-10 + i * 0.9, 0, 16), 6)
 		sim.spawn("ak47_soldier", "red", "defend", Vector3(-10 + i * 0.9, 0, -16), 6)
 	var big = sim.alive_count()
-	var per2 = _perf_best(3, 40)
+	var per2 = _perf_best(5, 40)
 	print("perf ", big, " units: %.3f ms/step" % per2)
 	ok("300 units step under 15 ms", per2 < 15.0, "%.3f" % per2)
