@@ -131,6 +131,51 @@ camera and drops back to the cheap box beyond 31 m, so 100+ soldiers stay
 affordable. Gunfire is played through the shared sound pool with a few voices
 per frame, quieter with distance and pitched down for the shotgun.
 
+### Ammo, roles and squad movement
+
+Every shot spends a round. The AK-47 feeds from a 30-round magazine and the
+shotgun from a 6-shell tube; when the magazine runs dry the soldier stops
+firing, drops into a crouch and works the reload animation for 2.1 s (2.9 s for
+the shotgun) before it can shoot again. Rounds, magazine and reload are all
+part of the simulation state, so a pause freezes a reload exactly where it is
+and resuming picks it up from the same frame.
+
+Squads are split by a per-soldier seed into assault and support roles. Assault
+soldiers push in to about half their weapon range; support soldiers hold back
+around three quarters of range with a 15 m floor, so a squad spreads into a
+base of fire and a manoeuvre element instead of a single blob. Pairs of
+soldiers also bound: one moves while the other keeps its sights up, then they
+swap, which is why an advance looks like short leapfrogs rather than a straight
+line. Bounding only applies once a soldier has a sight line and is nearly in
+range; out of contact they walk in without stopping.
+
+A soldier below about a fifth of its health stops walking upright and crawls:
+speed drops to roughly a quarter, the view drops the body low with the rifle
+dragged forward, and the shot cone widens. Crawling soldiers still fire, so a
+downed man on the floor is still dangerous. Wounds that bad keep bleeding, so a
+crawling soldier dies on its own within about twenty seconds.
+
+Nobody gets to camp out of contact forever. An attacking soldier that has gone
+three seconds without a sight line on any enemy leaves cover and pushes toward
+its target, sidestepping when it walks into a wall. Defending soldiers do not
+do this: hold position means hold position, so a defended position has to be
+flushed out the hard way.
+
+Hits now read by the part they land on in the view as well as the sim: a head
+hit snaps the head back, an arm hit flails that arm and breaks the grip, a leg
+hit buckles the knee. Reloading, crouching, crawling, limping and firing
+one-handed all blend on the same skeleton, and the pose work is throttled by
+distance, so the extra animation costs little at range.
+
+### Animation and behaviour states
+
+The soldier animation is a parametrised pose system rather than a clip library.
+A single function blends joint angles from named inputs - walk phase and speed,
+aim pitch, recoil, crouch, limp, one-arm hold, reload phase, crawl, flinch
+direction and the death fall - and the combinations of those inputs are what
+produce the visible variety. That keeps every state correct at any blend
+weight and costs no memory per soldier, which a thousand baked clips would not.
+
 ### Adding a unit
 
 Add an entry to `UNITS` and `WEAPONS` in `scripts/war/war_data.gd` and list

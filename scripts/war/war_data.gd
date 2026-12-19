@@ -27,7 +27,7 @@ const WEAPONS = {
 		"range_spread": 3.2,
 		"pellets": 1,
 		"tracer": Color(1.0, 0.78, 0.36, 0.85),
-		"muzzle": 0.62,
+		"muzzle": 0.62, "mag": 30, "reload": 1.7,
 		"report": 0.9,
 	},
 	"shotgun": {
@@ -41,7 +41,7 @@ const WEAPONS = {
 		"range_spread": 2.0,
 		"pellets": 8,
 		"tracer": Color(1.0, 0.62, 0.28, 0.8),
-		"muzzle": 0.5,
+		"muzzle": 0.5, "mag": 6, "reload": 2.4,
 		"report": 1.15,
 	},
 }

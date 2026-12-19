@@ -35,6 +35,15 @@ class Body:
 	var arm_side = "r"
 	var wounded = false
 	var crouch = 0.0
+	var crawl = 0.0
+	var hit_zone = ""
+	var mag = 30
+	var ammo = 30
+	var reload_t = 0.0
+	var reload_dur = 2.1
+	var role = "assault"
+	var bound_t = 0.0
+	var bound_move = true
 
 var body
 var view

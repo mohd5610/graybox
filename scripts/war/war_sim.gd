@@ -79,6 +79,21 @@ class Unit:
 	var cover_t = 0.0
 	var peek_t = 0.0
 	var peek_out = 0.0
+	# --- weapon handling and squad behaviour
+	var mag = 30                 # rounds in a full magazine
+	var ammo = 30
+	var reload_t = 0.0           # > 0 while reloading
+	var reload_dur = 2.1
+	var role = "assault"         # assault pushes, support fires from range
+	var bound_t = 0.0            # time left in this leg of a bound
+	var bound_move = true        # advancing or holding in overwatch
+	var crawl = 0.0              # 0..1, a barely-alive soldier drags itself
+	var no_see_t = 0.0           # how long since this soldier last saw an enemy
+	var push = false             # stalemate breaker: advance until contact
+	var push_stuck = 0.0         # time spent trying to push without moving
+	var side_t = 0.0             # sidestep timer, used to walk around a wall
+	var side_dir = Vector3.ZERO
+	var hit_zone = ""            # last place a round landed, for hit reactions
 
 class Bullet:
 	var pos = Vector3.ZERO
@@ -145,6 +160,11 @@ func spawn(unit_key: String, team: String, order: String, at: Vector3, count: in
 		u.radius = float(def.radius)
 		u.weapon = Data.WEAPONS[def.weapon]
 		u.seed = rng.randf() * 100.0
+		u.mag = int(u.weapon.get("mag", 30))
+		u.ammo = u.mag
+		u.reload_dur = float(u.weapon.get("reload", 2.1))
+		u.role = "support" if fmod(u.seed * 3.0, 3.0) > 2.0 else "assault"
+		u.bound_t = 0.6 + fmod(u.seed * 5.0, 1.0) * 2.2
 		# spiral placement so a 10x drop never stacks soldiers on one spot
 		var ring = float(i) * 0.62
 		var ang = float(i) * 2.399963 + rng.randf() * 0.4
@@ -208,6 +228,20 @@ func _tick_unit(u, dt: float) -> void:
 	u.fire_cd = maxf(0.0, u.fire_cd - dt)
 	u.muzzle_t = maxf(0.0, u.muzzle_t - dt)
 	u.retarget_t -= dt
+	if u.reload_t > 0.0:
+		u.reload_t = maxf(0.0, u.reload_t - dt)
+		if u.reload_t == 0.0:
+			u.ammo = u.mag
+	# a soldier at death's door stops walking and drags itself along
+	var crawling: bool = u.hp <= u.max_hp * 0.22
+	u.crawl = move_toward(u.crawl, 1.0 if crawling else 0.0, dt * 1.4)
+	# Wounds that bad do not stop bleeding. A downed soldier bleeds out on its
+	# own, so a battle cannot end with two dying men crawling at each other.
+	if u.crawl > 0.6:
+		u.hp -= 1.15 * dt
+		if u.hp <= 0.0:
+			_die(u, u.team, Vector3.ZERO, 0)
+			return
 
 	# --- target acquisition
 	if u.retarget_t <= 0.0:
@@ -220,7 +254,30 @@ func _tick_unit(u, dt: float) -> void:
 	# --- movement goal
 	var goal = null
 	var want_speed = 1.0
-	if u.wounded:
+	# Nobody sits in cover forever. A soldier that has gone several seconds
+	# without a sight line on any enemy breaks cover and pushes to contact,
+	# otherwise two dug-in squads would stare at each other all match.
+	if u.target != null and u.los:
+		u.no_see_t = 0.0
+		u.push = false
+	else:
+		u.no_see_t += dt
+		if u.no_see_t > 3.0:
+			u.push = true
+	if u.push and u.move_order == null and u.order != "defend":
+		var pt = u.target
+		if pt != null and not pt.dead:
+			if u.side_t > 0.0:
+				u.side_t -= dt
+				goal = u.pos + u.side_dir * 2.5
+			else:
+				goal = pt.pos
+			want_speed = 1.15 if not crawling else 1.0
+			u.cover_pos = null
+			u.cover_peek = null
+		else:
+			u.push = false
+	elif u.wounded:
 		# too hurt to keep advancing: get behind something and trade from cover
 		goal = _cover_goal(u, dt)
 		want_speed = 0.9
@@ -235,8 +292,19 @@ func _tick_unit(u, dt: float) -> void:
 			t = _nearest_enemy_any(u)
 		if t != null:
 			var d = Vector2(u.pos.x - t.pos.x, u.pos.z - t.pos.z).length()
-			var engage = float(u.weapon.range) * 0.62
-			if d > engage:
+			# support hangs back and fires; assault closes
+			var engage: float = float(u.weapon.range) * (0.74 if u.role == "support" else 0.52)
+			if u.role == "support":
+				engage = maxf(engage, 15.0)
+			# bounding overwatch: alternate short rushes with a halt to shoot,
+			# so a squad leapfrogs instead of walking into the guns together
+			u.bound_t -= dt
+			if u.bound_t <= 0.0:
+				u.bound_move = not u.bound_move
+				u.bound_t = (1.1 + fmod(u.seed * 11.0, 1.0) * 1.3) if u.bound_move else (1.4 + fmod(u.seed * 17.0, 1.0) * 1.6)
+			if not u.bound_move and u.los and d < float(u.weapon.range) * 0.95:
+				goal = null
+			elif d > engage:
 				# Each soldier aims at a slightly different point around the
 				# target so a squad spreads into an arc instead of a single file.
 				var ang: float = u.seed * 6.28318530718
@@ -267,6 +335,7 @@ func _tick_unit(u, dt: float) -> void:
 			moving = move_dir.length() > 0.01
 	if moving:
 		var hurt_speed: float = (1.0 - 0.45 * u.leg_hurt) * (0.82 if u.wounded else 1.0)
+		hurt_speed *= 1.0 - 0.72 * u.crawl
 		var step_len = u.speed * want_speed * hurt_speed * dt
 		var next = u.pos + move_dir * step_len
 		next = _slide(u, u.pos, next)
@@ -275,10 +344,35 @@ func _tick_unit(u, dt: float) -> void:
 	else:
 		u.walk = maxf(0.0, u.walk - dt * 5.0)
 
+	# A push that makes no ground is walking into a wall. Sidestep along it for
+	# a moment so the soldier works its way around instead of grinding in place.
+	if u.push:
+		var moved: float = Vector2(u.pos.x - u.prev_pos.x, u.pos.z - u.prev_pos.z).length()
+		if moved < u.speed * dt * 0.35:
+			u.push_stuck += dt
+			if u.push_stuck > 0.9:
+				u.push_stuck = 0.0
+				var to_t := Vector3(0, 0, 1)
+				if u.target != null:
+					to_t = u.target.pos - u.pos
+				to_t.y = 0.0
+				if to_t.length() < 0.01:
+					to_t = Vector3(0, 0, 1)
+				to_t = to_t.normalized()
+				var sgn: float = 1.0 if fmod(u.seed, 2.0) < 1.0 else -1.0
+				u.side_dir = Vector3(-to_t.z, 0.0, to_t.x) * sgn
+				u.side_t = 1.4
+		else:
+			u.push_stuck = 0.0
+
 	# --- posture: a badly hurt soldier fights low
 	var want_crouch: float = 0.0
-	if u.wounded:
+	if u.crawl > 0.2:
+		want_crouch = 1.0
+	elif u.wounded:
 		want_crouch = 0.9
+	elif u.reload_t > 0.0:
+		want_crouch = 0.55 if not moving else 0.3
 	elif u.leg_hurt > 0.0 and not moving:
 		want_crouch = 0.25 * u.leg_hurt
 	u.crouch = lerpf(u.crouch, want_crouch, minf(1.0, dt * 4.0))
@@ -346,7 +440,7 @@ func _steer(u, dir: Vector3, dt: float) -> Vector3:
 	# keep clear of walls and props with a short forward probe
 	u.avoid_t -= dt
 	if u.avoid_t <= 0.0:
-		u.avoid_t = 0.12
+		u.avoid_t = 0.15
 		u.avoid = Vector3.ZERO
 		var from: Vector3 = u.pos + Vector3(0, 0.85, 0)
 		var probe: Dictionary = _segment_boxes(from, from + out.normalized() * 1.35, WALK_OVER_H)
@@ -473,6 +567,14 @@ func _los_points(from: Vector3, to: Vector3) -> bool:
 
 func _shoot(u, target) -> void:
 	var w: Dictionary = u.weapon
+	# empty magazine: reload before the next round, which costs time and a
+	# couple of seconds of silence
+	if u.reload_t > 0.0:
+		return
+	if u.ammo <= 0:
+		u.reload_t = u.reload_dur
+		return
+	u.ammo -= 1
 	# a wrecked arm is slow on the trigger and cannot hold the rifle steady
 	u.fire_cd = 60.0 / float(w.rpm) * (1.0 + 0.9 * u.arm_hurt)
 	u.muzzle_t = 0.055
@@ -487,6 +589,7 @@ func _shoot(u, target) -> void:
 	spread_deg += u.arm_hurt * 2.6 + u.leg_hurt * 0.5
 	if u.wounded:
 		spread_deg += 0.9
+	spread_deg += u.crawl * 3.5
 	if u.crouch > 0.5:
 		spread_deg *= 0.85
 	var pellets = int(w.pellets)
@@ -597,6 +700,7 @@ func _tick_bullets(dt: float) -> void:
 ## four hits or a badly hurt body forces the soldier to fight from cover.
 func _hurt(u, zone: String, point: Vector3, vel: Vector3, _dmg: float) -> void:
 	u.hits += 1
+	u.hit_zone = zone
 	match zone:
 		"arm":
 			u.arm_hits += 1
@@ -611,7 +715,6 @@ func _hurt(u, zone: String, point: Vector3, vel: Vector3, _dmg: float) -> void:
 		u.cover_pos = null
 		u.cover_peek = null
 		u.cover_t = 0.0
-		u.order = "defend" if u.order == "attack" else u.order
 
 ## Somewhere to hide from `threat` within `reach`: a spot on the far side of a
 ## solid box that breaks line of sight, plus a spot beside it to lean out of.

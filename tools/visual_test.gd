@@ -294,6 +294,15 @@ class Stub:
 	var arm_side = "r"
 	var wounded = false
 	var crouch = 0.0
+	var crawl = 0.0
+	var hit_zone = ""
+	var mag = 30
+	var ammo = 30
+	var reload_t = 0.0
+	var reload_dur = 2.1
+	var role = "assault"
+	var bound_t = 0.0
+	var bound_move = true
 
 func _poses() -> void:
 	main._start_war()
@@ -301,41 +310,46 @@ func _poses() -> void:
 	var battle = main.war_mode
 	battle.hud.visible = false
 	battle.avatar.visible = false
-	var shot_list := [
-		# crouch, arm_hurt, leg_hurt, walk, name
-		[0.0, 0.0, 0.0, 0.0, "30_pose_stand_aim"],
-		[1.0, 0.0, 0.0, 0.0, "31_pose_crouch_aim"],
-		[1.0, 1.0, 0.0, 0.0, "32_pose_one_arm"],
-		[0.0, 0.0, 1.0, 1.0, "33_pose_limp"],
-		[0.5, 0.0, 0.6, 0.0, "34_pose_leg_hit_ready"],
+	var shots := [
+		{"name": "30_pose_stand_aim"},
+		{"name": "31_pose_crouch_aim", "crouch": 1.0},
+		{"name": "32_pose_one_arm", "crouch": 1.0, "arm_hurt": 1.0},
+		{"name": "33_pose_limp", "leg_hurt": 1.0, "walk": 1.0},
+		{"name": "34_pose_reload", "reload": 1.05},
+		{"name": "35_pose_reload_mid", "reload": 0.5},
+		{"name": "36_pose_crawl", "crawl": 1.0, "crouch": 1.0},
+		{"name": "37_pose_flinch_head", "hit_zone": "head"},
+		{"name": "38_pose_flinch_arm", "hit_zone": "arm", "arm_hurt": 0.6},
+		{"name": "39_pose_flinch_legs", "hit_zone": "legs", "leg_hurt": 0.6},
 	]
-	for spec in shot_list:
+	for spec in shots:
 		for c in battle.get_children():
 			if String(c.name).begins_with("PoseView"):
 				c.free()
 		var v = load("res://scripts/war/war_soldier_view.gd").new()
 		v.name = "PoseView"
 		var st = Stub.new()
-		st.target = battle.sim.units[0] if battle.sim.units.size() > 0 else null
-		if st.target == null:
-			# any object works: the view only checks for null
-			st.target = st
-		st.walk = spec[3]
-		st.crouch = spec[0]
-		st.arm_hurt = spec[1]
+		st.target = st
+		st.walk = float(spec.get("walk", 0.0))
+		st.crouch = float(spec.get("crouch", 0.0))
+		st.arm_hurt = float(spec.get("arm_hurt", 0.0))
 		st.arm_side = "r"
-		st.leg_hurt = spec[2]
+		st.leg_hurt = float(spec.get("leg_hurt", 0.0))
+		st.crawl = float(spec.get("crawl", 0.0))
+		st.reload_t = float(spec.get("reload", 0.0))
+		st.reload_dur = 2.1
+		st.hit_zone = String(spec.get("hit_zone", ""))
+		st.hit_t = 0.85
+		st.hit_dir = Vector3(0, 0, 1) if spec.has("hit_zone") else Vector3.ZERO
 		st.anim_t = 1.0
 		st.pos = Vector3(0, 0, 0)
 		st.prev_pos = Vector3(0, 0, 0)
-		st.yaw = 0.0
-		st.prev_yaw = 0.0
 		battle.add_child(v)
 		v.setup(st)
 		v.sync(1.0, 5.0, false, 1.0)
-		battle.debug_camera(Vector3(0, 1.0, 0), 3.0, 0.1, -1.45)
+		battle.debug_camera(Vector3(0, 0.9, 0), 3.0, 0.1, -1.45)
 		await _settle(4)
-		await _shot(spec[4])
+		await _shot(spec["name"])
 
 func _settle(n: int) -> void:
 	for i in n:

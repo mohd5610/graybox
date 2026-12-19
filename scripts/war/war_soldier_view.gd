@@ -304,6 +304,24 @@ func _apply_pose(now: float) -> void:
 	_angles[IDX["foot_r"]] = Vector3(lift_r * 0.35 + swing * 0.18, 0, 0)
 	_root_off.y = -absf(sin(phase)) * 0.035 * walk
 
+	# --- crawl: a barely-alive soldier drags itself low, one arm pulling
+	if u.crawl > 0.2:
+		var cr: float = clampf(u.crawl, 0.0, 1.0)
+		var pull: float = sin(phase) * 22.0 * cr
+		_angles[IDX["thigh_l"]] = Vector3(14.0 * cr + pull * 0.25, 0, -4.0 * cr)
+		_angles[IDX["thigh_r"]] = Vector3(10.0 * cr - pull * 0.25, 0, 4.0 * cr)
+		_angles[IDX["shin_l"]] = Vector3(-20.0 * cr, 0, 0)
+		_angles[IDX["shin_r"]] = Vector3(-13.0 * cr, 0, 0)
+		_angles[IDX["foot_l"]] = Vector3(8.0 * cr, 0, 0)
+		_angles[IDX["foot_r"]] = Vector3(5.0 * cr, 0, 0)
+		_angles[IDX["torso"]] = _angles[IDX["torso"]] + Vector3(64.0 * cr, 0, 3.0 * cr)
+		_angles[IDX["head"]] = _angles[IDX["head"]] + Vector3(-50.0 * cr, 0, 0)
+		_angles[IDX["upperarm_l"]] = Vector3(84.0 * cr + pull, 0, 16.0 * cr)
+		_angles[IDX["forearm_l"]] = Vector3(34.0 * cr, 0, -8.0 * cr)
+		_angles[IDX["upperarm_r"]] = Vector3(76.0 * cr - pull, 0, -12.0 * cr)
+		_angles[IDX["forearm_r"]] = Vector3(40.0 * cr, 0, 0)
+		_root_off.y -= 0.84 * cr
+
 	# --- a hurt leg drags: shorter swing, less lift, a roll in the step
 	var limp: float = u.leg_hurt
 	if limp > 0.01:
@@ -333,15 +351,15 @@ func _apply_pose(now: float) -> void:
 	_root_off.y += breath * 0.0016
 
 	# --- arms
+	# the chest leans forward when crouched; keep the rifle level by taking
+	# that lean back out of the shoulders
+	var crouch_lean: float = 14.0 * clampf(u.crouch, 0.0, 1.0)
 	if aiming:
 		# both hands up on the weapon, rifle shouldered
 		var kick: float = 0.0
 		if u.muzzle_t > 0.0:
 			kick = u.muzzle_t / 0.055 * 5.0
 		var sway_aim: float = sin(t * 1.4 + u.seed) * 0.8
-		# the chest leans forward when crouched; keep the rifle level by
-		# taking that lean back out of the shoulders
-		var crouch_lean: float = 14.0 * clampf(u.crouch, 0.0, 1.0)
 		if u.arm_hurt >= 0.5:
 			# one arm is done: the good arm holds the rifle alone, the other hangs
 			var bad: String = "l" if u.arm_side == "l" else "r"
@@ -370,6 +388,24 @@ func _apply_pose(now: float) -> void:
 		_angles[IDX["forearm_l"]] = Vector3(absf(arm_swing) * 0.6 + 6.0, 0, 0)
 		_angles[IDX["forearm_r"]] = Vector3(absf(arm_swing) * 0.6 + 6.0, 0, 0)
 
+	# --- reload: the right hand leaves the grip, works the magazine and the
+	# charging handle while the left hand keeps the rifle up
+	if u.reload_t > 0.0:
+		var dur: float = maxf(0.2, u.reload_dur)
+		var p: float = clampf(1.0 - u.reload_t / dur, 0.0, 1.0)
+		var dip: float = sin(clampf(p * 1.1, 0.0, 1.0) * PI)
+		var rack: float = clampf((p - 0.72) / 0.28, 0.0, 1.0)
+		var ratt: float = sin(rack * PI)
+		_angles[IDX["upperarm_l"]] = Vector3(66.0 - 6.0 * dip - crouch_lean, 16.0, 24.0)
+		_angles[IDX["forearm_l"]] = Vector3(74.0 - 4.0 * dip, 0, -20.0)
+		_angles[IDX["hand_l"]] = Vector3(0, 0, 0)
+		_angles[IDX["upperarm_r"]] = Vector3(44.0 + 26.0 * dip - 10.0 * ratt - crouch_lean, -14.0, -16.0)
+		_angles[IDX["forearm_r"]] = Vector3(64.0 - 24.0 * dip + 18.0 * ratt, 0, 0)
+		_angles[IDX["hand_r"]] = Vector3(0, -10.0 * dip, 14.0)
+		_angles[IDX["torso"]] += Vector3(6.0 * dip, 8.0 * dip, 0)
+		_angles[IDX["head"]] += Vector3(14.0 * dip, 6.0 * dip, 0)
+		_root_off.y -= 0.03 * dip
+
 	# --- hit flinch
 	var since_hit: float = now - u.hit_t
 	if since_hit < 0.28:
@@ -377,6 +413,21 @@ func _apply_pose(now: float) -> void:
 		var local: Vector3 = Basis(Vector3.UP, -u.yaw) * u.hit_dir
 		_angles[IDX["torso"]] += Vector3(local.z * 9.0 * k, 0, -local.x * 7.0 * k)
 		_angles[IDX["head"]] += Vector3(local.z * 12.0 * k, 0, -local.x * 9.0 * k)
+		match u.hit_zone:
+			"head":
+				# the head snaps away and the knees give a little
+				_angles[IDX["head"]] += Vector3(local.z * 26.0 * k, local.x * 18.0 * k, -local.x * 14.0 * k)
+				_root_off.y -= 0.05 * k
+			"arm":
+				# the hit arm flies out and the rifle dips
+				var side: String = "r" if u.arm_side != "l" else "l"
+				_angles[IDX["upperarm_" + side]] += Vector3(-42.0 * k, 16.0 * k, -24.0 * k if side == "r" else 24.0 * k)
+				_angles[IDX["forearm_" + side]] += Vector3(-18.0 * k, 0, 0)
+			"legs":
+				# the leg buckles under the step
+				_angles[IDX["thigh_l"]] += Vector3(26.0 * k, 0, 0)
+				_angles[IDX["shin_l"]] += Vector3(-34.0 * k, 0, 0)
+				_root_off.y -= 0.13 * k
 
 	# --- death collapse
 	if u.dead:
@@ -413,7 +464,12 @@ func _apply_pose(now: float) -> void:
 		gun.visible = true
 		# the weapon rides in the right hand and points where the soldier faces
 		var one_arm: bool = aiming and u.arm_hurt >= 0.5
-		var holding: String = "hand_l" if (one_arm and u.arm_side == "r") else "hand_r"
+		var reloading: bool = u.reload_t > 0.0
+		var holding: String = "hand_r"
+		if reloading:
+			holding = "hand_l"
+		elif one_arm and u.arm_side == "r":
+			holding = "hand_l"
 		var side: float = 1.0 if holding == "hand_l" else -1.0
 		var hand: Vector3 = _xf[IDX[holding]].origin
 		var low: float = 0.0 if aiming else 0.04
@@ -421,8 +477,12 @@ func _apply_pose(now: float) -> void:
 		var kick: float = 0.0
 		if u.muzzle_t > 0.0:
 			kick = u.muzzle_t / 0.055 * 0.03
+		var roll: float = 0.0
+		if reloading:
+			var rp: float = clampf(1.0 - u.reload_t / maxf(0.2, u.reload_dur), 0.0, 1.0)
+			roll = 0.55 * sin(clampf(rp * 1.1, 0.0, 1.0) * PI)
 		gun.transform = Transform3D(
-			Basis.from_euler(Vector3(tilt, 0.0, 0.0)),
+			Basis.from_euler(Vector3(tilt, 0.0, roll)),
 			hand + Vector3(0.03 * side, 0.04 - low, -0.06 + kick))
 
 # ---------------------------------------------------------------- forward kinematics
