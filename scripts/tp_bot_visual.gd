@@ -42,14 +42,18 @@ const HAND_REACH := 0.065
 
 ## Retargeted Quaternius Universal Animation Library clips (tools/bake_ual.gd).
 const UAL_CLIPS_PATH := "res://assets/ual/ual_clips.res"
-## Ground speed each baked loco clip covers at playback rate 1 (m/s), and the
-## speed bands where idle -> walk -> jog -> sprint crossfades happen.
-const UAL_WALK_NOMINAL := 1.0
-const UAL_JOG_NOMINAL := 5.2
+## Ground speed each baked loco clip covers at playback rate 1 (m/s), measured
+## from planted-foot motion, and the speed bands where idle -> walk -> jog ->
+## sprint crossfades happen. Walking (1.7 m/s) plays the walk clip at ~1.57x;
+## sprinting (9.0 m/s) plays the sprint clip at ~0.96x; the jog band only
+## carries the acceleration between them.
+const UAL_WALK_NOMINAL := 1.08
+const UAL_JOG_NOMINAL := 6.3
 const UAL_SPRINT_NOMINAL := 9.4
+const UAL_WALK_MAX_RATE := 2.05
 const UAL_IDLE_OUT := Vector2(0.10, 0.55)
-const UAL_WALK_OUT := Vector2(1.7, 2.6)
-const UAL_JOG_OUT := Vector2(6.4, 7.7)
+const UAL_WALK_OUT := Vector2(2.8, 4.2)
+const UAL_JOG_OUT := Vector2(5.9, 7.5)
 ## Jump_Start covers crouch/launch/air/land (airborne from ~0.08 s to ~1.0 s).
 const UAL_AIR_START_T := 0.08
 const UAL_AIR_END_T := 1.0
@@ -377,7 +381,7 @@ func _sample_ground(delta: float) -> Dictionary:
 
 	# Each clip plays at the rate matching its nominal ground speed to the
 	# actual speed (clamped so extreme speeds do not turn into a blur).
-	var r_walk := clampf(spd / UAL_WALK_NOMINAL, 0.7, 2.0)
+	var r_walk := clampf(spd / UAL_WALK_NOMINAL, 0.7, UAL_WALK_MAX_RATE)
 	var r_jog := clampf(spd / UAL_JOG_NOMINAL, 0.8, 1.4)
 	var r_sprint := clampf(spd / UAL_SPRINT_NOMINAL, 0.85, 1.25)
 	var dur_walk: float = maxf(_bank.clip_duration("walk"), 0.05)

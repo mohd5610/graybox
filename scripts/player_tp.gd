@@ -36,6 +36,16 @@ const GRENADE_RADIUS := 6.0
 const GRENADE_THROW := 13.0
 const GRENADE_CD := 1.1
 const WEAPONS := ["RIFLE", "SHOTGUN", "GRENADE"]
+## Locomotion: WASD walks, holding Shift sprints (same Shift key as the
+## first-person sandbox). Speeds are matched to the retargeted UAL clips:
+## the walk clip covers 1.08 m/s at rate 1, so 1.7 m/s plays at ~1.57x with a
+## natural walking cadence; sprint plays at ~0.96x of its 9.4 m/s nominal.
+const WALK_SPEED := 1.7
+const SPRINT_SPEED := 9.0
+const WALK_ACCEL := 14.0
+const SPRINT_ACCEL := 9.0
+const WALK_DECEL := 12.0
+const SPRINT_DECEL := 10.0
 const AIM_FOV := 66.0
 const AIM_SPEED := 12.0
 const AIM_SPREAD_MULT := 0.55
@@ -90,6 +100,19 @@ var _cam_face_t := 0.0
 
 
 func _ready() -> void:
+	# Override the addon's locomotion tuning before it initialises move_speed
+	# from walk_speed: walk with WASD, hold Shift to sprint.
+	walk_speed = WALK_SPEED
+	run_speed = SPRINT_SPEED
+	walk_accel = WALK_ACCEL
+	run_accel = SPRINT_ACCEL
+	walk_deccel = WALK_DECEL
+	run_deccel = SPRINT_DECEL
+	continious_run = false
+	# The stock air-speed curves are sampled by current speed, so any speed
+	# over 1 m/s targets 6.6 m/s in the air (a jump boost). Target the current
+	# walk/sprint speed directly instead.
+	in_air_move_speed = [_flat_speed_curve(WALK_SPEED), _flat_speed_curve(SPRINT_SPEED)]
 	super._ready()
 	camera = cam_holder.cam
 	# Same collision layer as the first-person player (world stays layer 1).
@@ -146,6 +169,16 @@ func _ready() -> void:
 	weapon = -1
 	select_weapon(0)
 	_update_bot(0.0)
+
+
+## Flat Curve used for the addon's in-air speed lookup (samples by speed).
+func _flat_speed_curve(speed: float) -> Curve:
+	var c := Curve.new()
+	c.min_value = 0.0
+	c.max_value = speed
+	c.add_point(Vector2(0.0, speed))
+	c.add_point(Vector2(10.0, speed))
+	return c
 
 
 func _build_gun() -> void:

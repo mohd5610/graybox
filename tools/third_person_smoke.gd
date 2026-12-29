@@ -33,6 +33,17 @@ func _press(text: String) -> bool:
 	button.pressed.emit()
 	return true
 
+func _has_key(action: String, key: Key) -> bool:
+	for ev in InputMap.action_get_events(action):
+		if ev is InputEventKey:
+			var ke := ev as InputEventKey
+			if ke.physical_keycode == key or ke.keycode == key:
+				return true
+	return false
+
+func _speed(p) -> float:
+	return Vector2(p.velocity.x, p.velocity.z).length()
+
 func _run() -> void:
 	get_viewport().size = Vector2i(1280, 720)
 	_press("PLAY")
@@ -93,6 +104,46 @@ func _run() -> void:
 		anim_bot.update_pose(1.0 / 60.0)
 	var leg_b: Vector3 = (anim_bot._parts["foot_l"] as Node3D).position
 	_check(leg_a.distance_to(leg_b) > 0.05, "UAL jog clip animates the legs while moving (%.3f m)" % leg_a.distance_to(leg_b))
+	# Walking must keep each foot on its own side of the body (no catwalk
+	# crossover) and still swing the legs.
+	anim_bot.speed = 1.7
+	anim_bot.run_state = false
+	var walk_min_l := INF
+	var walk_max_r := -INF
+	var walk_a := Vector3.ZERO
+	var walk_b := Vector3.ZERO
+	for i in 90:
+		anim_bot.update_pose(1.0 / 60.0)
+		var fl: Vector3 = (anim_bot._parts["foot_l"] as Node3D).position
+		var fr: Vector3 = (anim_bot._parts["foot_r"] as Node3D).position
+		walk_min_l = minf(walk_min_l, fl.x)
+		walk_max_r = maxf(walk_max_r, fr.x)
+		if i == 20:
+			walk_a = fl
+		elif i == 30:
+			walk_b = fl
+	_check(walk_min_l > 0.02 and walk_max_r < -0.02, "UAL walk keeps feet on their own sides (foot_l x >= %.3f, foot_r x <= %.3f)" % [walk_min_l, walk_max_r])
+	_check(walk_a.distance_to(walk_b) > 0.05, "UAL walk clip animates the legs while moving (%.3f m)" % walk_a.distance_to(walk_b))
+	# Sprint must also keep the legs under the hips rather than crossing.
+	anim_bot.speed = 9.0
+	anim_bot.run_state = true
+	var sprint_min_l := INF
+	var sprint_max_r := -INF
+	var sprint_a := Vector3.ZERO
+	var sprint_b := Vector3.ZERO
+	for i in 80:
+		anim_bot.update_pose(1.0 / 60.0)
+		var sfl: Vector3 = (anim_bot._parts["foot_l"] as Node3D).position
+		var sfr: Vector3 = (anim_bot._parts["foot_r"] as Node3D).position
+		sprint_min_l = minf(sprint_min_l, sfl.x)
+		sprint_max_r = maxf(sprint_max_r, sfr.x)
+		if i == 20:
+			sprint_a = sfl
+		elif i == 30:
+			sprint_b = sfl
+	_check(sprint_min_l > 0.02 and sprint_max_r < -0.02, "UAL sprint keeps feet on their own sides (foot_l x >= %.3f, foot_r x <= %.3f)" % [sprint_min_l, sprint_max_r])
+	_check(sprint_a.distance_to(sprint_b) > 0.05, "UAL sprint clip animates the legs while moving (%.3f m)" % sprint_a.distance_to(sprint_b))
+	anim_bot.run_state = false
 	anim_bot.speed = 0.0
 	anim_bot.on_floor = false
 	anim_bot.vel_y = 8.0
@@ -117,6 +168,60 @@ func _run() -> void:
 	# Addon HUD overlay must be hidden (GRAYBOX HUD owns the screen).
 	var addon_hud = p.get_node_or_null("HUD")
 	_check(addon_hud == null or not addon_hud.visible, "addon debug HUD is hidden")
+
+	# Locomotion: WASD walks, Shift is hold-to-sprint.
+	_check(_has_key("sprint", KEY_SHIFT) and _has_key("play_char_run_action", KEY_SHIFT), "Shift is bound to first-person sprint and third-person run/sprint")
+	_check(is_equal_approx(p.walk_speed, p.WALK_SPEED) and is_equal_approx(p.run_speed, p.SPRINT_SPEED), "third-person walk/sprint speeds are configured (%.2f / %.2f m/s)" % [p.walk_speed, p.run_speed])
+	_check(p.walk_speed < p.run_speed * 0.5, "walk speed is clearly slower than sprint")
+	_check(not p.continious_run, "sprint is hold-to-run, not a sticky toggle")
+	_check(is_equal_approx(p.in_air_move_speed[0].sample(5.0), p.WALK_SPEED) and is_equal_approx(p.in_air_move_speed[1].sample(5.0), p.SPRINT_SPEED), "in-air control targets walk/sprint speed (no jump boost)")
+	Input.action_press("play_char_move_forward_action")
+	for i in 40:
+		await get_tree().physics_frame
+	var walk_spd := _speed(p)
+	_check(String(p.state_machine.curr_state_name) == "Walk", "forward without Shift enters Walk (got %s)" % str(p.state_machine.curr_state_name))
+	_check(absf(walk_spd - p.WALK_SPEED) < 0.2, "third-person walk speed %.2f m/s matches WALK_SPEED (%.2f)" % [walk_spd, p.WALK_SPEED])
+	_check(p._bot_visual != null and absf(p._bot_visual.speed - walk_spd) < 0.05, "bot visual is driven at walking speed")
+	Input.action_press("play_char_run_action")
+	for i in 40:
+		await get_tree().physics_frame
+	var sprint_spd := _speed(p)
+	_check(String(p.state_machine.curr_state_name) == "Run", "holding Shift enters Run (got %s)" % str(p.state_machine.curr_state_name))
+	_check(absf(sprint_spd - p.SPRINT_SPEED) < 0.2, "third-person sprint speed %.2f m/s matches SPRINT_SPEED (%.2f)" % [sprint_spd, p.SPRINT_SPEED])
+	for i in 15:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Run" and _speed(p) > p.SPRINT_SPEED - 0.2, "holding Shift keeps sprinting without toggling")
+	Input.action_release("play_char_run_action")
+	for i in 30:
+		await get_tree().physics_frame
+	var walk_again := _speed(p)
+	_check(String(p.state_machine.curr_state_name) == "Walk", "releasing Shift returns to Walk (got %s)" % str(p.state_machine.curr_state_name))
+	_check(absf(walk_again - p.WALK_SPEED) < 0.2, "speed falls back to walk speed %.2f m/s" % walk_again)
+	for i in 20:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Walk", "walk stays Walk after Shift release (no sticky run)")
+	Input.action_release("play_char_move_forward_action")
+	for i in 30:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Idle" and _speed(p) < 0.1, "stopping movement returns to Idle")
+	# Shift held from Idle starts sprinting as soon as forward is pressed.
+	p.global_position = Vector3(0, 0.1, 9.0)
+	p.velocity = Vector3.ZERO
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_press("play_char_run_action")
+	for i in 3:
+		await get_tree().physics_frame
+	Input.action_press("play_char_move_forward_action")
+	for i in 45:
+		await get_tree().physics_frame
+	var idle_sprint := _speed(p)
+	_check(String(p.state_machine.curr_state_name) == "Run" and absf(idle_sprint - p.SPRINT_SPEED) < 0.2, "holding Shift from Idle starts sprinting (state %s, %.2f m/s)" % [str(p.state_machine.curr_state_name), idle_sprint])
+	Input.action_release("play_char_move_forward_action")
+	Input.action_release("play_char_run_action")
+	for i in 30:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Idle", "returns to Idle after sprinting")
 
 	# Weapons still work: spawn a person and fire the rifle.
 	var person = main.spawn_in_front()

@@ -8,11 +8,22 @@ extends SceneTree
 ## Source: res://assets/ual/UAL1_Standard.glb (non root-motion variant) from
 ## "Universal Animation Library [Standard]" by @Quaternius (CC0 1.0).
 ##
-## Retargeting is world-space orientation deltas relative to the UAL Idle pose
-## at t=0 (which matches the Rthro arms-down rest pose), mapped 180 degrees
-## around Y because UAL faces +Z and the Rthro rig faces -Z. Left/right bone
-## names are swapped because the Rthro asset's _l parts sit on +X (anatomical
-## right when facing -Z), while UAL's _l bones sit on +X of a +Z-facing model.
+## Retargeting is world-space orientation deltas mapped 180 degrees around Y
+## because UAL faces +Z and the Rthro rig faces -Z. Left/right bone names are
+## swapped because the Rthro asset's _l parts sit on +X (anatomical right when
+## facing -Z), while UAL's _l bones sit on +X of a +Z-facing model.
+##
+## Reference pose (4th CLIPS field):
+##  - "rest": UAL T-pose. Limbs point down/forward like the Rthro rest pose,
+##    so locomotion clips keep their real leg tracks (no crossover stride).
+##  - "self": UAL Idle t=0. Idle/Jump/Jump_Land are authored around the relaxed
+##    Idle stance; using it as reference cancels that wide staggered stance so
+##    those clips play on the Rthro neutral standing pose.
+##
+## The Quaternius jog/sprint swing the upper spine 35-50 degrees side to side
+## and hunch it ~45 degrees forward; on a rifle-carrying soldier that reads as
+## flailing. STYLE damps the world-space torso (pitch, yaw, roll) and head
+## euler angles per clip so the runs stay squared-off and forward-driving.
 
 const SRC := "res://assets/ual/UAL1_Standard.glb"
 const OUT := "res://assets/ual/ual_clips.res"
@@ -23,16 +34,25 @@ const DummyScript := preload("res://scripts/dummy/dummy.gd")
 const REF_ANIM := "Idle"
 const REF_TIME := 0.0
 const FPS := 30.0
-## output name -> [UAL animation name, loop, grounded (floor-calibrated)]
+## output name -> [UAL animation name, loop, grounded (floor-calibrated), reference]
 const CLIPS := {
-	"idle": ["Idle", true, true],
-	"walk": ["Walk", true, true],
-	"jog": ["Jog_Fwd", true, true],
-	"sprint": ["Sprint", true, true],
-	"jump_start": ["Jump_Start", false, false],
-	"jump_loop": ["Jump", true, false],
-	"jump_land": ["Jump_Land", false, false],
+	"idle": ["Idle", true, true, "self"],
+	"walk": ["Walk", true, true, "rest"],
+	"jog": ["Jog_Fwd", true, true, "rest"],
+	"sprint": ["Sprint", true, true, "rest"],
+	"jump_start": ["Jump_Start", false, false, "self"],
+	"jump_loop": ["Jump", true, false, "self"],
+	"jump_land": ["Jump_Land", false, false, "self"],
 }
+## Per-clip upper-body damping: "torso" scales the torso euler (pitch, yaw,
+## roll) relative to the pelvis; "head" scales the head's world-space euler
+## before it is re-parented under the damped torso. Identity = raw clip.
+const STYLE := {
+	"walk": {"torso": Vector3(0.55, 0.85, 0.70), "head": Vector3(0.45, 0.60, 0.60)},
+	"jog": {"torso": Vector3(0.35, 0.22, 0.20), "head": Vector3(0.55, 1.00, 0.50)},
+	"sprint": {"torso": Vector3(0.45, 0.25, 0.25), "head": Vector3(0.60, 1.00, 0.50)},
+}
+const STYLE_DEFAULT := {"torso": Vector3.ONE, "head": Vector3.ONE}
 
 const PART_BONE := {
 	"pelvis": "pelvis",
@@ -61,8 +81,8 @@ var _track_maps: Dictionary = {}        # anim name -> {bone idx -> {rot,pos,sca
 var _flip := Basis(Vector3.UP, PI)
 
 var _rig
-var _ref_rot: Dictionary = {}           # UAL bone name -> global rest/reference Basis
-var _ref_pelvis := Vector3.ZERO
+var _rest_globals: Array = []           # UAL T-pose global transforms
+var _self_globals: Array = []           # UAL Idle t=0 global transforms
 var _root_scale := Vector3.ONE
 
 
@@ -85,21 +105,17 @@ func _initialize() -> void:
 		quit(1)
 		return
 	_setup_skeleton()
+	_build_reference_globals()
 	var defs: Dictionary = DummyScript.build_part_defs(1.0, 1.0)
 	_rig = RigScript.new(defs)
-	# Reference pose (UAL Idle t=0) -> Rthro rest pose (arms down, facing -Z).
-	var ref_globals := _sample_globals(REF_ANIM, REF_TIME)
-	for part in PART_BONE:
-		var bone_name: String = PART_BONE[part]
-		_ref_rot[bone_name] = (ref_globals[_bone_index[bone_name]] as Transform3D).basis.orthonormalized()
-	_ref_pelvis = (ref_globals[_bone_index["pelvis"]] as Transform3D).origin
 	var hip_y: float = _rig.hip_center.y
 	# UAL pelvis reference y is ~0.92; our Rthro hip centre is 1.022. Scaling
 	# pelvis height/bob in y by that ratio keeps the body height proportional
 	# to our longer legs; horizontal sway is left at the UAL metre scale.
-	var sy := hip_y / maxf(_ref_pelvis.y, 0.1)
+	var ref_y := maxf((_rest_globals[_bone_index["pelvis"]] as Transform3D).origin.y, 0.1)
+	var sy := hip_y / ref_y
 	_root_scale = Vector3(1.0, sy, 1.0)
-	print("UAL ref pelvis=%s hip_y=%.4f scale=%s" % [_ref_pelvis.snapped(Vector3.ONE * 0.001), hip_y, _root_scale.snapped(Vector3.ONE * 0.001)])
+	print("UAL rest pelvis y=%.4f hip_y=%.4f scale=%s" % [ref_y, hip_y, _root_scale.snapped(Vector3.ONE * 0.001)])
 
 	var out := {}
 	for clip_name in CLIPS:
@@ -107,16 +123,19 @@ func _initialize() -> void:
 		var ual_name: String = spec[0]
 		var looped: bool = spec[1]
 		var grounded: bool = spec[2]
+		var ref_mode: String = spec[3] if spec.size() > 3 else "self"
 		if not _lib.has_animation(ual_name):
 			print("SKIP missing animation: ", ual_name)
 			continue
+		var ref_globals: Array = _rest_globals if ref_mode == "rest" else _self_globals
+		var style: Dictionary = STYLE.get(clip_name, STYLE_DEFAULT)
 		var anim := _lib.get_animation(ual_name)
 		var dur := anim.length
 		var count := int(round(dur * FPS)) if looped else int(ceil(dur * FPS)) + 1
 		var raw: Array = []
 		for fi in count:
 			var t: float = minf(float(fi) / FPS, dur)
-			raw.append(_retarget(_sample_globals(ual_name, t)))
+			raw.append(_retarget(_sample_globals(ual_name, t), ref_globals, style))
 		if grounded:
 			_calibrate_floor(raw)
 		var flat := PackedFloat32Array()
@@ -209,13 +228,23 @@ func _sample_globals(anim_name: String, t: float) -> Array:
 	return globals
 
 
-func _retarget(globals: Array) -> Dictionary:
+func _build_reference_globals() -> void:
+	var n := _rest.size()
+	_rest_globals.resize(n)
+	for i in _order:
+		var p := _sk.get_bone_parent(i)
+		_rest_globals[i] = _rest[i] if p < 0 else _rest_globals[p] * _rest[i]
+	_self_globals = _sample_globals(REF_ANIM, REF_TIME)
+
+
+func _retarget(globals: Array, ref_globals: Array, style: Dictionary) -> Dictionary:
 	var pose := {"root_pos": Vector3.ZERO, "root": Quaternion.IDENTITY, "q": {}}
 	var world_b: Dictionary = {}
 	for part in RigScript.ORDER:
 		var bone_name: String = PART_BONE[part]
 		var g: Transform3D = globals[_bone_index[bone_name]]
-		var d_model: Basis = g.basis.orthonormalized() * (_ref_rot[bone_name] as Basis).transposed()
+		var r: Transform3D = ref_globals[_bone_index[bone_name]]
+		var d_model: Basis = g.basis.orthonormalized() * r.basis.orthonormalized().transposed()
 		var d_person: Basis = (_flip * d_model * _flip.transposed()).orthonormalized()
 		world_b[part] = d_person
 		if part == "pelvis":
@@ -224,8 +253,23 @@ func _retarget(globals: Array) -> Dictionary:
 			var parent: String = _rig.parent[part]
 			var local_b: Basis = (world_b[parent] as Basis).transposed() * d_person
 			pose.q[part] = local_b.get_rotation_quaternion().normalized()
+	# Style damping: torso euler relative to the pelvis, head world euler.
+	var ts: Vector3 = style.get("torso", Vector3.ONE)
+	var hs: Vector3 = style.get("head", Vector3.ONE)
+	if not ts.is_equal_approx(Vector3.ONE):
+		var te: Vector3 = Basis(pose.q["torso"] as Quaternion).get_euler()
+		te = Vector3(te.x * ts.x, te.y * ts.y, te.z * ts.z)
+		var torso_local := Basis.from_euler(te)
+		pose.q["torso"] = torso_local.get_rotation_quaternion().normalized()
+		world_b["torso"] = (world_b["pelvis"] as Basis) * torso_local
+	if not hs.is_equal_approx(Vector3.ONE) and world_b.has("head"):
+		var he: Vector3 = (world_b["head"] as Basis).get_euler()
+		he = Vector3(he.x * hs.x, he.y * hs.y, he.z * hs.z)
+		var head_world := Basis.from_euler(he)
+		pose.q["head"] = ((world_b["torso"] as Basis).transposed() * head_world).get_rotation_quaternion().normalized()
 	var p_anim: Vector3 = (globals[_bone_index["pelvis"]] as Transform3D).origin
-	var dpos: Vector3 = p_anim - _ref_pelvis
+	var p_ref: Vector3 = (ref_globals[_bone_index["pelvis"]] as Transform3D).origin
+	var dpos: Vector3 = p_anim - p_ref
 	pose.root_pos = (_flip * dpos) * _root_scale
 	return pose
 
