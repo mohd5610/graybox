@@ -51,8 +51,9 @@ func input_management() -> void:
 	if Input.is_action_pressed(play_char.jump_action) if play_char.auto_jump else Input.is_action_just_pressed(play_char.jump_action):
 		transitioned.emit(self, "JumpState")
 		
-	# GRAYBOX: Shift is hold-to-sprint (no sticky walk/run toggle).
-	if Input.is_action_pressed(play_char.run_action):
+	# GRAYBOX: Shift is hold-to-sprint (no sticky walk/run toggle). Aiming
+	# down sights blocks sprint.
+	if Input.is_action_pressed(play_char.run_action) and not play_char.sprint_blocked:
 		play_char.walk_or_run = "RunState"
 	else:
 		play_char.walk_or_run = "WalkState"

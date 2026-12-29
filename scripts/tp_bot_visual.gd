@@ -26,8 +26,11 @@ const FACE_COLOR := Color(0.065, 0.07, 0.08)
 ## Two-handed rifle hold in person space. +X is the shoulder the over-the-
 ## shoulder camera looks over; -Z is downrange. Mirrors the war soldier hold
 ## (scripts/war/war_soldier_view.gd) onto the camera-side shoulder.
-const RIFLE_AIM_POS := Vector3(0.116, 1.377, -0.202)
-const RIFLE_LOW_POS := Vector3(0.128, 1.268, -0.196)
+## Held in the +X shoulder pocket (shoulder joint is at x ~ 0.18, torso edge
+## ~ 0.21) so the rifle clears the torso silhouette from the shoulder camera
+## instead of disappearing behind the chest.
+const RIFLE_AIM_POS := Vector3(0.200, 1.385, -0.215)
+const RIFLE_LOW_POS := Vector3(0.195, 1.270, -0.205)
 const RIFLE_LOW_ROT := Vector3(-24.0, -12.0, 16.0)
 ## Grip, support and magazine points in rifle space: -Z points at the muzzle.
 const GRIP_POINT := Vector3(0.0, -0.070, 0.012)
@@ -39,6 +42,13 @@ const GRENADE_CENTER := Vector3(0.200, 1.190, -0.230)
 const GRENADE_CHILD_OFFSET := Vector3(0.0, 0.0, -0.1)
 ## Hand centre sits this far past the wrist joint; the IK target is the wrist.
 const HAND_REACH := 0.065
+## AimModifier-style upper-body bend (adapted from the RE4-style third-person
+## template): while aiming, distribute the camera pitch over the torso and head
+## so the shoulders and rifle follow the crosshair instead of the arms alone.
+const AIM_TORSO_GAIN := 0.55
+const AIM_TORSO_MAX := 28.0
+const AIM_HEAD_GAIN := 0.85
+const AIM_HEAD_MAX := 45.0
 
 ## Retargeted Quaternius Universal Animation Library clips (tools/bake_ual.gd).
 const UAL_CLIPS_PATH := "res://assets/ual/ual_clips.res"
@@ -250,9 +260,16 @@ func _apply_air(p: Dictionary) -> void:
 
 func _apply_aim_stance(p: Dictionary) -> void:
 	var w := _aim_w
+	# +X on upright torso/head pitches the chest and face up, matching the
+	# camera's rotation.x (+ = looking up). The torso carries a damped share of
+	# the aim pitch; the head adds the remainder so the face still tracks the
+	# reticle without over-bending the neck.
+	var pitch_deg := rad_to_deg(aim_pitch)
+	var torso_pitch := clampf(pitch_deg * AIM_TORSO_GAIN, -AIM_TORSO_MAX, AIM_TORSO_MAX)
+	var head_pitch := clampf(pitch_deg * AIM_HEAD_GAIN, -AIM_HEAD_MAX, AIM_HEAD_MAX)
 	p.root_pos.y -= 0.022 * w
-	p.q["torso"] = Rig.qdeg(Vector3(-4.0 * w, -8.0 * w, 0.0)) * (p.q["torso"] as Quaternion)
-	p.q["head"] = Rig.qdeg(Vector3(2.0 * w, 7.0 * w, 0.0)) * (p.q["head"] as Quaternion)
+	p.q["torso"] = Rig.qdeg(Vector3((-4.0 + torso_pitch) * w, -8.0 * w, 0.0)) * (p.q["torso"] as Quaternion)
+	p.q["head"] = Rig.qdeg(Vector3((2.0 + head_pitch - torso_pitch) * w, 7.0 * w, 0.0)) * (p.q["head"] as Quaternion)
 
 
 func _apply_reload_dip(p: Dictionary) -> void:

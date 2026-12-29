@@ -154,6 +154,27 @@ func _run() -> void:
 	anim_bot.vel_y = 0.0
 	anim_bot.update_pose(1.0 / 60.0)
 	_check(anim_bot._land_t >= 0.0, "bot plays the UAL landing recovery after touchdown")
+	# Aim bend: while aiming the upper body pitches with the camera so the
+	# shoulders and rifle track the crosshair (template-style aim modifier).
+	for i in 45:
+		anim_bot.update_pose(1.0 / 60.0)
+	anim_bot.aiming = true
+	anim_bot.speed = 0.0
+	anim_bot.run_state = false
+	anim_bot.aim_pitch = deg_to_rad(35.0)
+	for i in 20:
+		anim_bot.update_pose(1.0 / 60.0)
+	var torso_up: float = (anim_bot._parts["torso"] as Node3D).transform.basis.get_euler().x
+	var head_up: float = (anim_bot._parts["head"] as Node3D).transform.basis.get_euler().x
+	anim_bot.aim_pitch = deg_to_rad(-35.0)
+	for i in 20:
+		anim_bot.update_pose(1.0 / 60.0)
+	var torso_down: float = (anim_bot._parts["torso"] as Node3D).transform.basis.get_euler().x
+	var head_down: float = (anim_bot._parts["head"] as Node3D).transform.basis.get_euler().x
+	_check(torso_up - torso_down > deg_to_rad(15.0), "aiming pitches the torso toward the crosshair (delta %.1f deg)" % rad_to_deg(torso_up - torso_down))
+	_check(head_up - head_down > torso_up - torso_down, "aiming bends the head further than the torso to track the reticle (delta %.1f deg)" % rad_to_deg(head_up - head_down))
+	anim_bot.aiming = false
+	anim_bot.aim_pitch = 0.0
 	anim_bot.queue_free()
 	await get_tree().process_frame
 	_check(p.has_node("StateMachine"), "addon state machine is instanced")
@@ -223,7 +244,53 @@ func _run() -> void:
 		await get_tree().physics_frame
 	_check(String(p.state_machine.curr_state_name) == "Idle", "returns to Idle after sprinting")
 
+	# Upgrade checks (template-inspired TPS features): vertical look range,
+	# aim-mode sprint block + slower walk + zoom, ADS crosshair, Z shoulder swap.
+	_check(p.cam_holder.max_limit_x >= 45.0 and p.cam_holder.min_limit_x <= -60.0, "third-person camera has a usable vertical look range (%.0f up / %.0f down)" % [p.cam_holder.max_limit_x, p.cam_holder.min_limit_x])
+	_check(_has_key("play_char_aim_cam_side_action", KEY_Z), "Z is bound to the shoulder-swap action")
+	p.global_position = Vector3(0, 0.05, 9.0)
+	p.velocity = Vector3.ZERO
+	for i in 3:
+		await get_tree().physics_frame
+	Input.action_press("play_char_move_forward_action")
+	Input.action_press("play_char_run_action")
+	for i in 35:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Run" and _speed(p) > p.SPRINT_SPEED - 0.3, "sprinting before aiming (state %s, %.2f m/s)" % [str(p.state_machine.curr_state_name), _speed(p)])
+	Input.action_press("aim")
+	for i in 60:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Walk", "aiming while holding Shift drops sprint to Walk (got %s)" % str(p.state_machine.curr_state_name))
+	_check(p.sprint_blocked and p.cam_holder.cam_aimed and p.ads_blend > 0.8, "RMB enters aim mode, blocks sprint and blends ADS")
+	var aim_spd := _speed(p)
+	_check(absf(aim_spd - p.AIM_WALK_SPEED) < 0.15, "aiming walk speed %.2f m/s matches AIM_WALK_SPEED (%.2f)" % [aim_spd, p.AIM_WALK_SPEED])
+	_check(absf(p.camera.fov - p.AIM_FOV) < 1.5, "aiming zooms the camera to AIM_FOV (%.1f, base %.1f)" % [p.camera.fov, p.base_fov])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(main.hud.ads_blend > 0.5, "HUD crosshair receives the ADS blend")
+	Input.action_release("aim")
+	for i in 45:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Run" and _speed(p) > p.SPRINT_SPEED - 0.3, "releasing RMB resumes sprint while Shift is held (state %s, %.2f m/s)" % [str(p.state_machine.curr_state_name), _speed(p)])
+	Input.action_release("play_char_run_action")
+	Input.action_release("play_char_move_forward_action")
+	for i in 35:
+		await get_tree().physics_frame
+	_check(String(p.state_machine.curr_state_name) == "Idle" and _speed(p) < 0.1, "returns to Idle after aim/sprint test")
+	# Z camera shoulder side mirrors the over-the-shoulder offset.
+	var arm_side_before: float = p.cam_holder.spring_arm.position.x
+	p.cam_holder.aim_cam_pos_side = false
+	for i in 25:
+		await get_tree().process_frame
+	_check(arm_side_before > 0.0 and p.cam_holder.spring_arm.position.x < 0.0, "shoulder swap mirrors the camera offset (%.2f -> %.2f)" % [arm_side_before, p.cam_holder.spring_arm.position.x])
+	p.cam_holder.aim_cam_pos_side = true
+	for i in 25:
+		await get_tree().process_frame
+
 	# Weapons still work: spawn a person and fire the rifle.
+	p.global_position = Vector3(0, 0.05, 9.0)
+	p.velocity = Vector3.ZERO
+	await get_tree().physics_frame
 	var person = main.spawn_in_front()
 	await get_tree().physics_frame
 	p.fire_cd = 0.0
@@ -232,6 +299,13 @@ func _run() -> void:
 	p._try_fire()
 	_check(p.ammo == ammo_before - 1, "third-person rifle consumes ammo")
 	_check(is_instance_valid(person), "third-person mode can spawn a person")
+	# Firing kicks the view; the kick recovers to center.
+	for i in 2:
+		await get_tree().process_frame
+	_check(p.camera.rotation.x > 0.0, "firing kicks the third-person camera upward (%.3f rad)" % p.camera.rotation.x)
+	for i in 90:
+		await get_tree().process_frame
+	_check(absf(p.camera.rotation.x) < 0.001, "camera recoil kick recovers to center (%.4f rad)" % p.camera.rotation.x)
 
 	# Pause menu no longer exposes a 3rd-person toggle; V owns it.
 	main.pause_game()

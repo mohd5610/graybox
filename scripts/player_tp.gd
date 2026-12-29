@@ -46,16 +46,23 @@ const WALK_ACCEL := 14.0
 const SPRINT_ACCEL := 9.0
 const WALK_DECEL := 12.0
 const SPRINT_DECEL := 10.0
-const AIM_FOV := 66.0
+const AIM_FOV := 60.0
 const AIM_SPEED := 12.0
 const AIM_SPREAD_MULT := 0.55
+## Aiming down sights (RMB) drops out of a sprint and caps movement at a
+## deliberate walk; releasing RMB restores normal walk/sprint.
+const AIM_WALK_SPEED := 1.25
 ## Shoulder-cam offset from CameraHolder (camera pivot at player y=1).
 const TP_CAM_OFFSET := Vector3(0.8, 0.32, 0.0)
 const TP_AIM_CAM_OFFSET := Vector3(0.92, 0.46, 0.0)
 const TP_SPRING := 4.6
-const TP_AIM_SPRING := 3.3
+const TP_AIM_SPRING := 3.0
 const TP_ZOOM_MIN := 2.8
 const TP_ZOOM_MAX := 7.0
+## Pitch range in degrees for the shoulder camera (the addon defaults to only
+## +10 up, which cannot track targets above the horizon). +up / -down.
+const TP_PITCH_MIN := -75.0
+const TP_PITCH_MAX := 55.0
 const SIGHTS := [Vector3(-0.235, 0.14208, 0.24), Vector3(-0.24, 0.166, 0.27), Vector3.ZERO]
 const MUZZLES := [Vector3(-0.005, 0.085, -0.4715), Vector3(0.0, 0.062, -0.66), Vector3(0.0, 0.0, -0.1)]
 
@@ -131,6 +138,8 @@ func _ready() -> void:
 	# cam_holder.cam_aimed every frame, which overrides the addon's RMB toggle.
 	if cam_holder != null:
 		cam_holder.aim_cam_pos = TP_AIM_CAM_OFFSET
+		cam_holder.min_limit_x = TP_PITCH_MIN
+		cam_holder.max_limit_x = TP_PITCH_MAX
 		cam_holder.min_spring_length = 1.2
 		cam_holder.max_spring_length = TP_ZOOM_MAX
 		cam_holder.spring_arm.spring_length = TP_SPRING
@@ -436,6 +445,19 @@ func _update_bot(delta: float) -> void:
 		gun_root.global_transform = _bot_visual.global_transform * _bot_visual.get_prop_transform()
 
 
+## Hold-RMB aim input, gated like the first-person controller (mouse captured,
+## no reload, not grenade). Headless runs have no mouse capture, so the test
+## harness can still drive RMB as an action.
+func _aim_held() -> bool:
+	if not ads_enabled or weapon == 2 or reloading:
+		return false
+	if not Input.is_action_pressed("aim"):
+		return false
+	if DisplayServer.get_name() == "headless":
+		return true
+	return Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+
+
 func _process(delta: float) -> void:
 	super._process(delta)
 	_cam_face_t = maxf(0.0, _cam_face_t - delta)
@@ -450,7 +472,7 @@ func _process(delta: float) -> void:
 	# let the addon camera swing into its over-the-shoulder aim mode.
 	if cam_holder != null:
 		pitch = cam_holder.rotation.x
-	var aiming: bool = ads_enabled and weapon != 2 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim") and not reloading
+	var aiming := _aim_held()
 	if cam_holder != null:
 		cam_holder.cam_aimed = aiming
 	ads_blend = move_toward(ads_blend, 1.0 if aiming else 0.0, delta * AIM_SPEED)
@@ -466,9 +488,16 @@ func _process(delta: float) -> void:
 		# under the crosshair; aim pulls the camera closer and a bit higher.
 		# SpringArm3D owns the Camera3D child position, so the shoulder offset
 		# is applied to the arm itself (which also moves the collision ray start).
+		# Z swaps the camera to the other shoulder (aim_cam_pos_side).
 		var cam_off: Vector3 = TP_AIM_CAM_OFFSET if aiming else TP_CAM_OFFSET
+		if not cam_holder.aim_cam_pos_side:
+			cam_off.x = -cam_off.x
 		arm.position = arm.position.lerp(cam_off, clampf(delta * 12.0, 0.0, 1.0))
 		camera.fov = lerpf(base_fov, AIM_FOV, at)
+		# Recoil view kick (template-style transient pitch that recovers).
+		# Camera3D is the SpringArm child, so rotating it here pitches the view
+		# without disturbing camera collision or the bot's aim pose.
+		camera.rotation = Vector3(clampf(kick_pitch, -0.15, 0.15), 0.0, 0.0)
 		if shake > 0.001:
 			var tt := Time.get_ticks_msec() * 0.001
 			camera.h_offset = sin(tt * 83.0) * shake * 0.05
@@ -499,6 +528,15 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	# Aiming blocks sprint in the addon state machine and slows the walk clip.
+	# Runs before the state machine child updates its physics this frame.
+	var aiming_now := _aim_held()
+	sprint_blocked = aiming_now
+	if aiming_now:
+		walk_or_run = "WalkState"
+	if state_machine != null and String(state_machine.curr_state_name) == "Walk":
+		var at := ads_blend * ads_blend * (3.0 - 2.0 * ads_blend)
+		move_speed = lerpf(WALK_SPEED, AIM_WALK_SPEED, at)
 	super._physics_process(delta)
 	if Input.is_action_pressed("fire") and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		_try_fire()

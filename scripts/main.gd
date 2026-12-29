@@ -558,6 +558,7 @@ func _process(delta: float) -> void:
 	hud.alive = spawned_total - downed
 	hud.down = downed
 	hud.spread = player.spread
+	hud.ads_blend = player.ads_blend
 	hud.flying = player.flying
 	hud.fly_speed = player.fly_speed
 	hud.weapon_idx = player.weapon

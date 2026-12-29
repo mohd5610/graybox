@@ -54,12 +54,13 @@ func input_management() -> void:
 		
 	if play_char.continious_run:
 		#has to press run button once to run
-		if Input.is_action_just_pressed(play_char.run_action):
+		if Input.is_action_just_pressed(play_char.run_action) or play_char.sprint_blocked:
 			play_char.walk_or_run = "WalkState"
 			transitioned.emit(self, "WalkState")
 	else:
-		#has to continuously press run button to run
-		if !Input.is_action_pressed(play_char.run_action):
+		#has to continuously press run button to run (GRAYBOX: aiming cancels
+		#the sprint even while Shift stays held)
+		if !Input.is_action_pressed(play_char.run_action) or play_char.sprint_blocked:
 			play_char.walk_or_run = "WalkState"
 			transitioned.emit(self, "WalkState")
 			

@@ -638,6 +638,7 @@ class Hud extends Control:
 	var down := 0
 	var in_cover := 0
 	var spread := 0.0
+	var ads_blend := 0.0             # 0 hip .. 1 aiming down sights
 	var hit_flash := 0.0
 	var kill_flash := 0.0
 	var hint_time := 20.0
@@ -770,7 +771,10 @@ class Hud extends Control:
 		# ---- crosshair (with a dark outline)
 		var col := Color(0.55, 0.9, 1.0, 0.95) if flying else COL
 		if show_crosshair:
-			var gap := 5.0 + spread * 3.2
+			# Tightens while aiming down sights (both view modes) and kicks open
+			# with shot bloom.
+			var ads := clampf(ads_blend, 0.0, 1.0)
+			var gap := lerpf(7.0, 3.5, ads) + spread * 3.2 * lerpf(1.0, 0.7, ads)
 			var ln := 8.0
 			for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
 				draw_line(c + d * gap, c + d * (gap + ln), Color(0, 0, 0, 0.45), 4.0, true)
@@ -906,7 +910,7 @@ class Hud extends Control:
 			var rows := [
 				[["WASD", "move"], ["SHIFT", "sprint"], ["CTRL", "crouch"], ["SPACE", "jump"], ["LMB", "fire"], ["RMB", "aim"], ["R", "reload"]],
 				[["1 2 3", "weapons"], ["G", "spawn"], ["X", "clear people"], ["C", "clean blood"], ["B", "gore level"]],
-				[["T", "AI on/off"], ["N", "fly"], ["H", "x-ray"], ["F", "revive"], ["V", "3rd person"], ["ESC", "pause"]],
+				[["T", "AI on/off"], ["N", "fly"], ["H", "x-ray"], ["F", "revive"], ["Z", "shoulder"], ["V", "3rd person"], ["ESC", "pause"]],
 			]
 			var y := vp.y - 16.0 - 38.0 - 14.0 - rows.size() * 28.0
 			for row in rows:

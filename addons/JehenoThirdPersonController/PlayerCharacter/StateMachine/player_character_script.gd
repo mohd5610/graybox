@@ -13,6 +13,9 @@ var last_frame_position: Vector3
 var last_frame_velocity: Vector3
 var was_on_floor: bool = false
 var walk_or_run: String = "WalkState" #keep in memory if play char was walking or running before being in the air
+# GRAYBOX: set by scripts/player_tp.gd while aiming down sights. Blocks sprint
+# (holding Shift still walks) without touching the shared input actions.
+var sprint_blocked: bool = false
 
 @export_group("Walk variables")
 @export var walk_speed: float = 5.0
