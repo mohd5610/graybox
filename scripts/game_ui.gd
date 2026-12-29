@@ -3,6 +3,8 @@ extends CanvasLayer
 
 signal sandbox_requested(map_id: String)
 signal war_requested(map_id: String)
+signal third_person_requested(map_id: String)
+signal third_person_toggled(on: bool)
 signal menu_requested
 signal resume_requested
 
@@ -17,6 +19,7 @@ var _screen: Control
 var _page = "title"
 var _mode = "war"
 var _settings_back := "title"
+var _pause_third_person := false
 
 func _ready() -> void:
 	layer = 20
@@ -195,9 +198,9 @@ func show_title() -> void:
 func show_modes() -> void:
 	_page = "modes"
 	_reset()
-	var v = _centre(600, 404)
+	var v = _centre(600, 536)
 	v.add_child(_label("CHOOSE A MODE", 30, TEXT))
-	v.add_child(_label("Two ways to play on the Gray Box", 13, MUTED))
+	v.add_child(_label("Three ways to play on the Gray Box", 13, MUTED))
 	var gap = Control.new()
 	gap.custom_minimum_size.y = 6
 	v.add_child(gap)
@@ -218,6 +221,16 @@ func show_modes() -> void:
 		show_maps())
 	v.add_child(sandbox)
 	v.add_child(_label("Walk the arena in first person", 11, MUTED))
+
+	var third = _button("THIRD PERSON", Vector2(0, 74), Color(0.11, 0.2, 0.18), Color(0.78, 1.0, 0.92), 20)
+	third.add_theme_stylebox_override("normal", _sb(Color(0.11, 0.2, 0.18), Color(0.45, 0.95, 0.75, 0.28), 12, 1, 10, 0.3))
+	third.add_theme_stylebox_override("hover", _sb(Color(0.15, 0.27, 0.24), Color(0.55, 1.0, 0.8, 0.55), 12, 1, 16, 0.4))
+	third.add_theme_stylebox_override("pressed", _sb(Color(0.09, 0.17, 0.15), Color(0.55, 1.0, 0.8, 0.6), 12, 1))
+	third.pressed.connect(func():
+		_mode = "third_person"
+		show_maps())
+	v.add_child(third)
+	v.add_child(_label("Third-person over-the-shoulder sandbox", 11, MUTED))
 
 	var back = _button("BACK", Vector2(0, 36), Color(0.1, 0.11, 0.13), MUTED, 12)
 	back.pressed.connect(show_title)
@@ -344,10 +357,11 @@ func show_maps() -> void:
 	back.pressed.connect(show_modes)
 	v.add_child(back)
 
-func show_pause() -> void:
+func show_pause(third_person := false) -> void:
 	_page = "pause"
+	_pause_third_person = third_person
 	_reset()
-	var v = _centre(430, 330)
+	var v = _centre(430, 384)
 	v.add_child(_label("PAUSED", 30, TEXT))
 	v.add_child(_label("Take a breather", 12, MUTED))
 	var gap = Control.new()
@@ -362,6 +376,14 @@ func show_pause() -> void:
 	resume.add_theme_stylebox_override("pressed", _sb(GREEN.darkened(0.15), GREEN, 12, 2, 8, 0.38))
 	resume.pressed.connect(func(): resume_requested.emit())
 	v.add_child(resume)
+
+	var view = _button("3RD PERSON: ON" if _pause_third_person else "3RD PERSON: OFF", Vector2(0, 44), Color(0.11, 0.2, 0.18) if _pause_third_person else Color(0.11, 0.13, 0.16), Color(0.78, 1.0, 0.92) if _pause_third_person else TEXT, 14)
+	view.name = "ViewToggle"
+	view.pressed.connect(func():
+		_pause_third_person = not _pause_third_person
+		view.text = "3RD PERSON: ON" if _pause_third_person else "3RD PERSON: OFF"
+		third_person_toggled.emit(_pause_third_person))
+	v.add_child(view)
 
 	var settings = _button("SETTINGS", Vector2(0, 44), Color(0.11, 0.13, 0.16), TEXT, 14)
 	settings.pressed.connect(func(): show_settings("pause"))
@@ -475,18 +497,26 @@ func _choice_row(parent: Control, label_text: String, key: String, options: Arra
 func _launch() -> void:
 	if _mode == "war":
 		war_requested.emit("graybox")
+	elif _mode == "third_person":
+		third_person_requested.emit("graybox")
 	else:
 		sandbox_requested.emit("graybox")
 
 func _launch_city() -> void:
 	if _mode == "war":
 		return
-	sandbox_requested.emit("city")
+	if _mode == "third_person":
+		third_person_requested.emit("city")
+	else:
+		sandbox_requested.emit("city")
 
 func _launch_city_park() -> void:
 	if _mode == "war":
 		return
-	sandbox_requested.emit("city_park")
+	if _mode == "third_person":
+		third_person_requested.emit("city_park")
+	else:
+		sandbox_requested.emit("city_park")
 
 func hide_menu() -> void:
 	visible = false
@@ -906,7 +936,7 @@ class Hud extends Control:
 			var rows := [
 				[["WASD", "move"], ["SHIFT", "sprint"], ["CTRL", "crouch"], ["SPACE", "jump"], ["LMB", "fire"], ["RMB", "aim"], ["R", "reload"]],
 				[["1 2 3", "weapons"], ["G", "spawn"], ["X", "clear people"], ["C", "clean blood"], ["B", "gore level"]],
-				[["T", "AI on/off"], ["V", "fly"], ["H", "x-ray"], ["F", "revive"], ["ESC", "pause"]],
+				[["T", "AI on/off"], ["V", "fly"], ["H", "x-ray"], ["F", "revive"], ["F5", "3rd person"], ["ESC", "pause"]],
 			]
 			var y := vp.y - 16.0 - 38.0 - 14.0 - rows.size() * 28.0
 			for row in rows:

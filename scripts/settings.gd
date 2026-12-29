@@ -222,6 +222,26 @@ func _register_input_actions() -> void:
 	_register_key_action("toggle_ai", [KEY_T])
 	_register_key_action("xray", [KEY_H])
 	_register_key_action("revive", [KEY_F])
+	_register_key_action("toggle_view", [KEY_F5])
+	# Third-person controller (addons/JehenoThirdPersonController) actions.
+	# Kept as their own play_char_* set so the addon's input checker accepts
+	# them and so keys like G/B/T/V/CTRL stay free for GRAYBOX's own sandbox
+	# actions. The mouse-release action has no events: GRAYBOX owns mouse
+	# capture and the pause menu, and the addon's aim toggle is overridden by
+	# the hold-to-aim logic in scripts/player_tp.gd.
+	_register_key_action("play_char_move_forward_action", [KEY_W, KEY_UP])
+	_register_key_action("play_char_move_backward_action", [KEY_S, KEY_DOWN])
+	_register_key_action("play_char_move_left_action", [KEY_A, KEY_LEFT])
+	_register_key_action("play_char_move_right_action", [KEY_D, KEY_RIGHT])
+	_register_key_action("play_char_run_action", [KEY_SHIFT])
+	_register_key_action("play_char_jump_action", [KEY_SPACE])
+	if not InputMap.has_action("play_char_mouse_mode_action"):
+		InputMap.add_action("play_char_mouse_mode_action", 0.2)
+	_register_mouse_action("play_char_aim_cam_action", MOUSE_BUTTON_RIGHT)
+	_register_key_action("play_char_aim_cam_side_action", [KEY_Z])
+	_register_mouse_action("play_char_cam_zoom_in_action", MOUSE_BUTTON_WHEEL_UP)
+	_register_mouse_action("play_char_cam_zoom_out_action", MOUSE_BUTTON_WHEEL_DOWN)
+	_register_key_action("play_char_change_cam_collision_action", [KEY_P])
 
 
 func _register_key_action(action: String, keys: Array) -> void:

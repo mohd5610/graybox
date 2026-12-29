@@ -9,6 +9,7 @@ extends Node3D
 
 const PersonScript := preload("res://scripts/dummy/dummy.gd")
 const PlayerScript := preload("res://scripts/player.gd")
+const PlayerTPScene := preload("res://scripts/player_tp.tscn")
 const GameUiScript := preload("res://scripts/game_ui.gd")
 const WarBattleScript := preload("res://scripts/war/war_battle.gd")
 const MapScript := preload("res://scripts/war/graybox_map.gd")
@@ -36,6 +37,7 @@ var _env_node: WorldEnvironment
 var _env: Environment
 var _sun: DirectionalLight3D
 var current_mode := "menu"
+var third_person := false       # sandbox camera/controller: F5 or pause-menu button
 var people: Array = []
 var spawned_total := 0
 var downed := 0
@@ -92,6 +94,9 @@ func _ready() -> void:
 	elif args.has("--menu-smoke"):
 		var menu_smoke: Node = load("res://tools/menu_smoke_test.gd").new()
 		add_child(menu_smoke)
+	elif args.has("--tp-smoke"):
+		var tp_smoke: Node = load("res://tools/third_person_smoke.gd").new()
+		add_child(tp_smoke)
 	elif args.has("--core-smoke"):
 		var core_smoke: Node = load("res://tools/core_smoke_test.gd").new()
 		add_child(core_smoke)
@@ -101,6 +106,8 @@ func _build_game_ui() -> void:
 	add_child(game_ui)
 	game_ui.sandbox_requested.connect(_on_mode_selected.bind("sandbox"))
 	game_ui.war_requested.connect(_on_mode_selected.bind("war"))
+	game_ui.third_person_requested.connect(_on_mode_selected.bind("third_person"))
+	game_ui.third_person_toggled.connect(set_third_person)
 	game_ui.menu_requested.connect(return_to_menu)
 	game_ui.resume_requested.connect(resume_game)
 
@@ -108,6 +115,7 @@ func _on_mode_selected(map_id: String, mode: String) -> void:
 	if mode == "war":
 		_start_war()
 	else:
+		third_person = mode == "third_person"
 		_start_sandbox(map_id)
 
 func _build_preview_map() -> void:
@@ -264,7 +272,7 @@ func pause_game() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if is_instance_valid(game_ui):
 		game_ui.visible = true
-		game_ui.show_pause()
+		game_ui.show_pause(third_person)
 
 func resume_game() -> void:
 	if not paused:
@@ -420,8 +428,11 @@ func _build_arena(map_id := "graybox") -> void:
 
 # ---------------------------------------------------------------- player / hud
 
-func _spawn_player() -> void:
-	player = PlayerScript.new()
+func _spawn_player(at = null, yaw = null, weapon_idx := -1, view_pitch = null) -> void:
+	if third_person:
+		player = PlayerTPScene.instantiate()
+	else:
+		player = PlayerScript.new()
 	add_child(player)
 	var spawn_pos := Vector3(0, 0.05, 9.0)
 	var spawn_yaw := 0.0
@@ -431,11 +442,68 @@ func _spawn_player() -> void:
 	elif current_map == "city_park":
 		spawn_pos = CityParkMapScript.SPAWN_POS
 		spawn_yaw = CityParkMapScript.SPAWN_YAW
+	if at is Vector3:
+		spawn_pos = at
+	if yaw is float or yaw is int:
+		spawn_yaw = float(yaw)
 	player.position = spawn_pos
-	player.rotation.y = spawn_yaw
+	if third_person:
+		# The addon controller keeps the body root unrotated and puts all view
+		# yaw/pitch on CameraHolder, which its state machine and model turning
+		# assume. Rotate the camera holder instead of the body.
+		player.rotation.y = 0.0
+		var holder = player.get_node_or_null("CameraHolder")
+		if holder != null:
+			holder.rotation.y = spawn_yaw
+			if view_pitch is float or view_pitch is int:
+				holder.rotation.x = clampf(float(view_pitch), deg_to_rad(holder.min_limit_x), deg_to_rad(holder.max_limit_x))
+		var vr = player.get("visual_root")
+		if vr != null:
+			vr.rotation.y = PI + spawn_yaw
+	else:
+		player.rotation.y = spawn_yaw
+		if view_pitch is float or view_pitch is int:
+			player.pitch = clampf(float(view_pitch), -1.5, 1.5)
+	if weapon_idx >= 0 and player.has_method("select_weapon"):
+		player.select_weapon(weapon_idx)
 	player.hit_person.connect(_on_hit_person)
 	if not FX.slam.is_connected(_on_body_slam):
 		FX.slam.connect(_on_body_slam)
+
+## Switch the sandbox between the first-person controller (scripts/player.gd)
+## and the third-person controller built on the Jeh3no addon
+## (scripts/player_tp.tscn). War mode is not touched.
+func set_third_person(on: bool) -> void:
+	on = bool(on)
+	if third_person == on:
+		return
+	third_person = on
+	if current_mode != "sandbox" or not is_instance_valid(player):
+		return
+	var at: Vector3 = player.global_position
+	var yaw: float = 0.0
+	var view_pitch := 0.0
+	if player.camera != null and is_instance_valid(player.camera):
+		yaw = player.camera.global_rotation.y
+	else:
+		yaw = player.global_rotation.y
+	var holder = player.get_node_or_null("CameraHolder")
+	if holder != null:
+		view_pitch = holder.rotation.x
+	elif player.get("pitch") != null:
+		view_pitch = float(player.pitch)
+	var weapon_idx: int = int(player.weapon) if player.get("weapon") != null else 0
+	player.queue_free()
+	player = null
+	_spawn_player(at, yaw, weapon_idx, view_pitch)
+	if is_instance_valid(player) and player.camera != null:
+		player.camera.make_current()
+	if paused:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if is_instance_valid(hud):
+		hud.feed("THIRD PERSON" if third_person else "FIRST PERSON", "", hud.DIM)
 
 func _on_body_slam(pos: Vector3, strength: float) -> void:
 	if not is_instance_valid(player):
@@ -753,6 +821,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif event.is_action_pressed("revive"):
 		_try_revive()
+		get_viewport().set_input_as_handled()
+	elif event.is_action_pressed("toggle_view"):
+		set_third_person(not third_person)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if not paused and not game_ui.visible and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and DisplayServer.get_name() != "headless":
