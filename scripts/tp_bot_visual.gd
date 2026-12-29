@@ -2,9 +2,13 @@ extends Node3D
 ## Visual-only Rthro bot for the third-person player.
 ##
 ## Built from the same baked model parts and gray skin material as the sandbox
-## dummies (scripts/dummy/dummy.gd), and posed procedurally with the shared
-## 15-part Rig (FK + leg/arm IK). It replaces the addon's plush bear inside
-## VisualRoot while leaving the addon scene/state machine intact.
+## dummies (scripts/dummy/dummy.gd), and posed with the shared 15-part Rig.
+## Idle/walk/jog/sprint and the jump/land cycle are retargeted clips from the
+## Quaternius Universal Animation Library (CC0, assets/ual/ual_clips.res, baked
+## by tools/bake_ual.gd); the procedural gait in this file is the fallback.
+## Weapon carry, aim, reload, recoil and the arm IK stay procedural on top.
+## It replaces the addon's plush bear inside VisualRoot while leaving the addon
+## scene/state machine intact.
 ##
 ## This node's local space is "person space": the body stands at the origin
 ## with its feet on y = 0 and faces -Z. player_tp rotates it by PI inside
@@ -36,6 +40,30 @@ const GRENADE_CHILD_OFFSET := Vector3(0.0, 0.0, -0.1)
 ## Hand centre sits this far past the wrist joint; the IK target is the wrist.
 const HAND_REACH := 0.065
 
+## Retargeted Quaternius Universal Animation Library clips (tools/bake_ual.gd).
+const UAL_CLIPS_PATH := "res://assets/ual/ual_clips.res"
+## Ground speed each baked loco clip covers at playback rate 1 (m/s), and the
+## speed bands where idle -> walk -> jog -> sprint crossfades happen.
+const UAL_WALK_NOMINAL := 1.0
+const UAL_JOG_NOMINAL := 5.2
+const UAL_SPRINT_NOMINAL := 9.4
+const UAL_IDLE_OUT := Vector2(0.10, 0.55)
+const UAL_WALK_OUT := Vector2(1.7, 2.6)
+const UAL_JOG_OUT := Vector2(6.4, 7.7)
+## Jump_Start covers crouch/launch/air/land (airborne from ~0.08 s to ~1.0 s).
+const UAL_AIR_START_T := 0.08
+const UAL_AIR_END_T := 1.0
+const UAL_AIR_RATE := 1.35
+## Jump_Land: upright on touchdown, deepest crouch ~0.2 s, recovered by ~0.8 s.
+## It only plays as a full crouch when landing (nearly) in place; a moving
+## landing crossfades from the air pose straight into the gait.
+const UAL_LAND_START_T := 0.04
+const UAL_LAND_RATE := 1.5
+const UAL_LAND_TOTAL := 0.68
+const UAL_LAND_BLEND := 0.50
+const UAL_LAND_SPEED_OUT := Vector2(0.6, 2.4)
+const UAL_AIR_FADE := 0.14
+
 # --- inputs written by player_tp every frame before update_pose() ---
 var speed := 0.0
 var on_floor := true
@@ -60,6 +88,16 @@ var _phase := 0.0
 var _run_w := 0.0
 var _aim_w := 0.0
 var _prop_xf := Transform3D.IDENTITY
+var _bank: Resource
+var _idle_t := 0.0
+var _loc_phase := 0.0
+var _airborne := false
+var _air_t := 0.0
+var _air_clip_t := 0.0
+var _prev_vel_y := 0.0
+var _land_t := -1.0
+var _last_air_pose: Dictionary = {}
+var _land_from: Dictionary = {}
 
 
 func _ready() -> void:
@@ -69,6 +107,8 @@ func _ready() -> void:
 func _build() -> void:
 	_defs = DummyScript.build_part_defs(HEIGHT, BUILD)
 	_rig = Rig.new(_defs)
+	if ResourceLoader.exists(UAL_CLIPS_PATH):
+		_bank = load(UAL_CLIPS_PATH)
 	_skin_mat = StandardMaterial3D.new()
 	_skin_mat.albedo_color = SKIN_COLOR
 	_skin_mat.roughness = 0.62
@@ -142,14 +182,17 @@ func update_pose(delta: float) -> void:
 	throw_t = maxf(0.0, throw_t - delta)
 	_run_w = move_toward(_run_w, 1.0 if run_state else 0.0, delta * 4.0)
 	_aim_w = move_toward(_aim_w, 1.0 if aiming else 0.0, delta * 10.0)
-	var moving := on_floor and speed > 0.25
-	var p := _stance()
-	if moving:
-		_apply_gait(p, delta, speed)
+	var p: Dictionary
+	if _bank != null:
+		p = _ual_pose(delta)
 	else:
-		_apply_idle(p)
-	if not on_floor:
-		_apply_air(p)
+		p = _stance()
+		if on_floor and speed > 0.25:
+			_apply_gait(p, delta, speed)
+		else:
+			_apply_idle(p)
+		if not on_floor:
+			_apply_air(p)
 	if _aim_w > 0.001:
 		_apply_aim_stance(p)
 	if reloading:
@@ -278,6 +321,113 @@ func _apply_gait(p: Dictionary, delta: float, spd: float) -> void:
 		var ankle := Vector3(ank.x * 1.02, ank.y + lift, ank.z + fz)
 		var pole := ankle + Vector3(sg * 0.10, 0.32, -0.50)
 		_rig.solve_limb(p, "leg_" + s, pel, ankle, pole, 1.0, foot_b)
+
+
+# ---------------------------------------------------------------- UAL clips
+
+## Full-body pose for this frame from the retargeted UAL clip bank: grounded
+## locomotion blends idle/walk/jog/sprint by speed, airborne plays Jump_Start
+## (rising + early fall) then Jump_Loop, touchdown crossfades Jump_Land in and
+## back out to the locomotion pose.
+func _ual_pose(delta: float) -> Dictionary:
+	_idle_t += delta
+	# Floor hysteresis: a couple of frames of is_on_floor() flicker while
+	# running over seams must not pop the jump clips in and out.
+	if not on_floor:
+		_air_t += delta
+	else:
+		_air_t = 0.0
+	var air_now := not on_floor and (vel_y > 0.5 or _air_t > 0.05 or _airborne)
+	if air_now and not _airborne:
+		_air_clip_t = UAL_AIR_START_T if vel_y > 0.5 else UAL_AIR_END_T + 0.01
+	elif air_now and vel_y > 3.0 and _prev_vel_y < 1.0:
+		# Double jump: replay the launch part of Jump_Start.
+		_air_clip_t = UAL_AIR_START_T
+	if air_now:
+		_air_clip_t += delta * UAL_AIR_RATE
+	elif _airborne:
+		_land_t = 0.0
+		_land_from = _last_air_pose
+	_airborne = air_now
+	_prev_vel_y = vel_y
+
+	if air_now:
+		if _air_clip_t <= UAL_AIR_END_T and _bank.has_clip("jump_start"):
+			_last_air_pose = _bank.sample("jump_start", _air_clip_t)
+		else:
+			_last_air_pose = _bank.sample("jump_loop", _air_t)
+		return _last_air_pose
+	var pose := _sample_ground(delta)
+	if _land_t >= 0.0:
+		pose = _blend_landing(pose, delta)
+	return pose
+
+
+## Grounded locomotion: weight-blended idle/walk/jog/sprint sampled on one
+## shared cycle phase, so crossfades keep footfalls aligned.
+func _sample_ground(delta: float) -> Dictionary:
+	var spd := maxf(speed, 0.0)
+	var a := smoothstep(UAL_IDLE_OUT.x, UAL_IDLE_OUT.y, spd)
+	var b := smoothstep(UAL_WALK_OUT.x, UAL_WALK_OUT.y, spd)
+	var c := smoothstep(UAL_JOG_OUT.x, UAL_JOG_OUT.y, spd)
+	var w_idle := 1.0 - a
+	var w_walk := a * (1.0 - b)
+	var w_jog := a * b * (1.0 - c)
+	var w_sprint := a * b * c
+
+	# Each clip plays at the rate matching its nominal ground speed to the
+	# actual speed (clamped so extreme speeds do not turn into a blur).
+	var r_walk := clampf(spd / UAL_WALK_NOMINAL, 0.7, 2.0)
+	var r_jog := clampf(spd / UAL_JOG_NOMINAL, 0.8, 1.4)
+	var r_sprint := clampf(spd / UAL_SPRINT_NOMINAL, 0.85, 1.25)
+	var dur_walk: float = maxf(_bank.clip_duration("walk"), 0.05)
+	var dur_jog: float = maxf(_bank.clip_duration("jog"), 0.05)
+	var dur_sprint: float = maxf(_bank.clip_duration("sprint"), 0.05)
+	var cadence := 0.0
+	if w_walk > 0.0001:
+		cadence += w_walk * r_walk / dur_walk
+	if w_jog > 0.0001:
+		cadence += w_jog * r_jog / dur_jog
+	if w_sprint > 0.0001:
+		cadence += w_sprint * r_sprint / dur_sprint
+	_loc_phase = fposmod(_loc_phase + cadence * delta, 1.0)
+	# Keep the procedural rifle bob in step with the animated stride.
+	_phase = _loc_phase * TAU
+
+	var idle_pose: Dictionary = _bank.sample("idle", _idle_t)
+	var move_w := 1.0 - w_idle
+	if move_w <= 0.0001:
+		return idle_pose
+	var gait: Dictionary = _bank.sample("walk", _loc_phase * dur_walk)
+	var w_tail := w_jog + w_sprint
+	if w_tail > 0.0001:
+		var jpose: Dictionary = _bank.sample("jog", _loc_phase * dur_jog)
+		if w_sprint > 0.0001:
+			jpose = Rig.blend(jpose, _bank.sample("sprint", _loc_phase * dur_sprint), w_sprint / w_tail)
+		gait = Rig.blend(gait, jpose, w_tail / move_w)
+	return Rig.blend(idle_pose, gait, move_w)
+
+
+## Touchdown recovery: crossfade the airborne pose into the ground pose, then
+## (when landing roughly in place) absorb the impact with the Jump_Land crouch
+## and fade back into the locomotion pose.
+func _blend_landing(ground_pose: Dictionary, delta: float) -> Dictionary:
+	var out := ground_pose
+	if _land_t < UAL_AIR_FADE and not _land_from.is_empty():
+		var k := _land_t / UAL_AIR_FADE
+		out = Rig.blend(_land_from, out, k * k * (3.0 - 2.0 * k))
+	var w := 1.0 - smoothstep(UAL_LAND_SPEED_OUT.x, UAL_LAND_SPEED_OUT.y, maxf(speed, 0.0))
+	if w > 0.0001 and _bank.has_clip("jump_land"):
+		if _land_t > UAL_LAND_BLEND:
+			w *= clampf(1.0 - (_land_t - UAL_LAND_BLEND) / (UAL_LAND_TOTAL - UAL_LAND_BLEND), 0.0, 1.0)
+		if w > 0.0001:
+			var lp: Dictionary = _bank.sample("jump_land", UAL_LAND_START_T + _land_t * UAL_LAND_RATE)
+			out = Rig.blend(out, lp, w * w * (3.0 - 2.0 * w))
+	_land_t += delta
+	if _land_t >= UAL_LAND_TOTAL:
+		_land_t = -1.0
+		_land_from = {}
+	return out
 
 
 # ---------------------------------------------------------------- weapon

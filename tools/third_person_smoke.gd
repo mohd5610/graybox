@@ -74,6 +74,37 @@ func _run() -> void:
 	var bot_head := p.get_node_or_null("VisualRoot/BotModel/head") as MeshInstance3D
 	var bot_mat := bot_head.material_override as StandardMaterial3D if bot_head != null else null
 	_check(bot_mat != null and absf(bot_mat.albedo_color.r - 0.5) < 0.01 and absf(bot_mat.albedo_color.b - 0.54) < 0.01, "bot uses the dummy gray skin material")
+	# The bot is animated by the retargeted Quaternius UAL clips (assets/ual).
+	var anim_bot = load("res://scripts/tp_bot_visual.gd").new()
+	main.add_child(anim_bot)
+	await get_tree().process_frame
+	var bank = anim_bot._bank
+	_check(bank != null, "bot loads the retargeted UAL clip bank")
+	_check(bank != null and bank.has_clip("idle") and bank.has_clip("walk") and bank.has_clip("jog") and bank.has_clip("sprint"), "UAL bank provides idle/walk/jog/sprint clips")
+	_check(bank != null and bank.has_clip("jump_start") and bank.has_clip("jump_loop") and bank.has_clip("jump_land"), "UAL bank provides jump/land clips")
+	anim_bot.speed = 5.0
+	anim_bot.on_floor = true
+	anim_bot.vel_y = 0.0
+	anim_bot.run_state = false
+	for i in 20:
+		anim_bot.update_pose(1.0 / 60.0)
+	var leg_a: Vector3 = (anim_bot._parts["foot_l"] as Node3D).position
+	for i in 6:
+		anim_bot.update_pose(1.0 / 60.0)
+	var leg_b: Vector3 = (anim_bot._parts["foot_l"] as Node3D).position
+	_check(leg_a.distance_to(leg_b) > 0.05, "UAL jog clip animates the legs while moving (%.3f m)" % leg_a.distance_to(leg_b))
+	anim_bot.speed = 0.0
+	anim_bot.on_floor = false
+	anim_bot.vel_y = 8.0
+	for i in 8:
+		anim_bot.update_pose(1.0 / 60.0)
+	_check(anim_bot._airborne, "bot switches to the UAL airborne clips when leaving the floor")
+	anim_bot.on_floor = true
+	anim_bot.vel_y = 0.0
+	anim_bot.update_pose(1.0 / 60.0)
+	_check(anim_bot._land_t >= 0.0, "bot plays the UAL landing recovery after touchdown")
+	anim_bot.queue_free()
+	await get_tree().process_frame
 	_check(p.has_node("StateMachine"), "addon state machine is instanced")
 	_check(p.camera != null and p.camera.current, "third-person camera is active")
 	_check(main.game_ui.visible == false, "menu hides while third person runs")
