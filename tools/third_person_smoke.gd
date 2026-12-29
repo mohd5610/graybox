@@ -37,8 +37,9 @@ func _run() -> void:
 	get_viewport().size = Vector2i(1280, 720)
 	_press("PLAY")
 	_check(main.game_ui._page == "modes", "Play opens the mode selection")
-	_check(_press("THIRD PERSON"), "mode select has a THIRD PERSON button")
-	_check(main.game_ui._page == "maps", "Third Person opens the map picker")
+	_check(_find_button(main, "THIRD PERSON") == null, "mode select has no separate THIRD PERSON mode")
+	_check(_press("SANDBOX"), "mode select has a SANDBOX button")
+	_check(main.game_ui._page == "maps", "Sandbox opens the map picker")
 	var card := main.game_ui.find_child("MapCard", true, false) as Button
 	if card == null:
 		_check(false, "map picker has the Gray Box card")
@@ -49,8 +50,19 @@ func _run() -> void:
 	await get_tree().process_frame
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	_check(main.current_mode == "sandbox", "Third Person starts the sandbox mode")
-	_check(main.third_person, "main is in third-person mode")
+	_check(main.current_mode == "sandbox", "Sandbox starts the sandbox mode")
+	_check(not main.third_person, "sandbox starts in first person")
+	_check(is_instance_valid(main.player) and String(main.player.get_script().resource_path).ends_with("player.gd"), "sandbox starts with the first-person player")
+	# V enters third person.
+	var ev := InputEventKey.new()
+	ev.keycode = KEY_V
+	ev.physical_keycode = KEY_V
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().physics_frame
+	_check(main.third_person, "V switches the sandbox to third-person mode")
 	_check(is_instance_valid(main.player), "third-person player exists")
 	var p = main.player
 	_check(p != null and p.get_script() != null and String(p.get_script().resource_path).ends_with("player_tp.gd"), "player uses player_tp.gd (addon controller)")
@@ -85,40 +97,26 @@ func _run() -> void:
 	_check(p.ammo == ammo_before - 1, "third-person rifle consumes ammo")
 	_check(is_instance_valid(person), "third-person mode can spawn a person")
 
-	# Pause-menu button toggles back to first person and then to third person.
+	# Pause menu no longer exposes a 3rd-person toggle; V owns it.
 	main.pause_game()
 	await get_tree().process_frame
 	_check(main.game_ui._page == "pause", "ESC/pause shows pause menu")
-	var toggle := main.game_ui.find_child("ViewToggle", true, false) as Button
-	_check(toggle != null and toggle.text == "3RD PERSON: ON", "pause menu shows 3RD PERSON: ON while in third person")
-	if toggle != null:
-		toggle.pressed.emit()
-		await get_tree().process_frame
-		_check(not main.third_person, "pause button switches back to first person")
-		_check(is_instance_valid(main.player) and String(main.player.get_script().resource_path).ends_with("player.gd"), "first-person player restored")
-		_check(toggle.text == "3RD PERSON: OFF", "pause button label updates to OFF")
-		toggle.pressed.emit()
-		await get_tree().process_frame
-		_check(main.third_person, "pause button switches to third person again")
-		_check(is_instance_valid(main.player) and String(main.player.get_script().resource_path).ends_with("player_tp.gd"), "third-person player restored")
-		_check(toggle.text == "3RD PERSON: ON", "pause button label updates to ON")
+	_check(main.game_ui.find_child("ViewToggle", true, false) == null, "pause menu has no 3rd-person toggle")
 	main.resume_game()
 	await get_tree().process_frame
 
-	# V quick toggle through the input pipeline (primary key).
-	var ev := InputEventKey.new()
-	ev.keycode = KEY_V
-	ev.physical_keycode = KEY_V
-	ev.pressed = true
+	# V toggles back to first person and into third person again.
 	Input.parse_input_event(ev)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(not main.third_person, "V toggles third person -> first person")
+	_check(is_instance_valid(main.player) and String(main.player.get_script().resource_path).ends_with("player.gd"), "first-person player restored")
 	_check(is_instance_valid(main.player) and not main.player.flying, "V does not toggle fly mode in first person")
 	Input.parse_input_event(ev)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(main.third_person, "V toggles first person -> third person")
+	_check(is_instance_valid(main.player) and String(main.player.get_script().resource_path).ends_with("player_tp.gd"), "third-person player restored")
 	_check(is_instance_valid(main.player) and main.player.camera.current, "third-person camera becomes current again")
 	# F5 remains as an alias.
 	var ev5 := InputEventKey.new()

@@ -37,7 +37,7 @@ var _env_node: WorldEnvironment
 var _env: Environment
 var _sun: DirectionalLight3D
 var current_mode := "menu"
-var third_person := false       # sandbox camera/controller: V / F5 or pause-menu button
+var third_person := false       # sandbox camera/controller: V (or F5) toggles it
 var people: Array = []
 var spawned_total := 0
 var downed := 0
@@ -106,8 +106,6 @@ func _build_game_ui() -> void:
 	add_child(game_ui)
 	game_ui.sandbox_requested.connect(_on_mode_selected.bind("sandbox"))
 	game_ui.war_requested.connect(_on_mode_selected.bind("war"))
-	game_ui.third_person_requested.connect(_on_mode_selected.bind("third_person"))
-	game_ui.third_person_toggled.connect(set_third_person)
 	game_ui.menu_requested.connect(return_to_menu)
 	game_ui.resume_requested.connect(resume_game)
 
@@ -115,7 +113,8 @@ func _on_mode_selected(map_id: String, mode: String) -> void:
 	if mode == "war":
 		_start_war()
 	else:
-		third_person = mode == "third_person"
+		# Sandbox always starts in first person; V toggles third person in-game.
+		third_person = false
 		_start_sandbox(map_id)
 
 func _build_preview_map() -> void:
@@ -234,6 +233,7 @@ func _start_war() -> void:
 	if current_mode == "war":
 		return
 	_release_active_mode()
+	third_person = false
 	current_mode = "war"
 	current_map = "graybox"
 	_apply_environment("graybox")
@@ -272,7 +272,7 @@ func pause_game() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if is_instance_valid(game_ui):
 		game_ui.visible = true
-		game_ui.show_pause(third_person)
+		game_ui.show_pause()
 
 func resume_game() -> void:
 	if not paused:
