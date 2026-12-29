@@ -5,10 +5,10 @@ extends Node3D
 ##   godot --headless --path . res://tools/reaction_audit.tscn
 ##
 ## For every plan it samples the tracks at 60 Hz, converts each key to a joint
-## rotation exactly the way body_animator.gd does, and measures:
+## rotation exactly the way animator.gd does, and measures:
 ##
 ##   anatomy   degrees a joint is asked to rotate past its anatomical range
-##             (body_joints.gd RANGES / HINGES / CONES)
+##             (joints.gd RANGES / HINGES / CONES)
 ##   snap      worst single-frame change of any joint (deg/frame); a plan that
 ##             jumps is one that will tear instead of move
 ##   rest      how far the body still is from rest at the end of the plan
@@ -23,11 +23,11 @@ extends Node3D
 ##
 ## Prints a report and exits 1 if any hard gate fails.
 
-const PERSON := preload("res://scripts/person.gd")
-const Animator := preload("res://scripts/body_animator.gd")
-const Reactions := preload("res://scripts/dummy_reactions.gd")
-const Joints := preload("res://scripts/body_joints.gd")
-const Rig := preload("res://scripts/body_rig.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
+const Animator := preload("res://scripts/dummy/animator.gd")
+const Reactions := preload("res://scripts/dummy/reactions.gd")
+const Joints := preload("res://scripts/dummy/joints.gd")
+const Rig := preload("res://scripts/dummy/rig.gd")
 
 const DT := 1.0 / 60.0
 const ANATOMY_LIMIT := 8.0      # deg past range a plan may ask for (soft clamp absorbs less)
@@ -53,7 +53,7 @@ func _ready() -> void:
 
 # ------------------------------------------------------------------ helpers
 
-## The joint rotation a plan actually asks for, mirroring body_animator.gd
+## The joint rotation a plan actually asks for, mirroring animator.gd
 ## _track_layer (pelvis drives the root, forearms only bend on X).
 func _joint_deg(part: String, deg: Vector3) -> Vector3:
 	if part.begins_with("forearm"):

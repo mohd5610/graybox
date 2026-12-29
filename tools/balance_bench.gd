@@ -13,7 +13,7 @@ extends Node3D
 ##   * foot penetration below the floor
 ##   * speed tracking while walking / running
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const N := 6
 const PUSHES := [0.12, 0.3, 0.55, 0.85, 1.2, 1.7, 2.6]

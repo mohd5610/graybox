@@ -1,5 +1,5 @@
 extends SceneTree
-const Behavior = preload("res://scripts/injury_behavior.gd")
+const Behavior = preload("res://scripts/dummy/injury.gd")
 
 func _initialize() -> void:
 	var failures: int = 0

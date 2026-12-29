@@ -5,8 +5,8 @@ extends Node
 ##     --write-movie /tmp/reel/<clip>.avi --fixed-fps 30 -- --reel <clip>
 ## Clips: stumble, floor, bleed, getup_hit, weapons, ai, variety
 
-const PersonScript := preload("res://scripts/person.gd")
-const AIBrainRef := preload("res://scripts/dummy_ai.gd")
+const PersonScript := preload("res://scripts/dummy/dummy.gd")
+const AIBrainRef := preload("res://scripts/dummy/ai.gd")
 
 var main: Node
 var player: Node

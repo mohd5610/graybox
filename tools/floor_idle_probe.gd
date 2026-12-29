@@ -5,7 +5,7 @@ extends Node3D
 ##
 ##   godot --headless --path . --fixed-fps 60 res://tools/floor_idle_probe.tscn -- seed
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 var body
 var t := 0.0

@@ -86,7 +86,10 @@ func _run() -> void:
 	_check(p3.ragdoll and p3.state == "down" and not p3.dead, "second leg hit buckles the knee (alive ragdoll)")
 	var lowest := 9.0
 	var up_frames := 0
-	for f in 600:
+	# Generous window: the get-up wait and the get-up motion both scale with the
+	# random body's `getup` trait, so the slowest build can need well over the
+	# 10 s this loop used to allow (it was a known flake under headless load).
+	for f in 1200:
 		await get_tree().physics_frame
 		lowest = minf(lowest, p3.parts["torso"].global_position.y)
 		if p3.state == "idle":

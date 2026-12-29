@@ -17,8 +17,8 @@ extends Node3D
 ##   * physics time per dummy
 ## Prints a report and exits with code 1 if any hard limit is broken.
 
-const PERSON := preload("res://scripts/person.gd")
-const Joints := preload("res://scripts/body_joints.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
+const Joints := preload("res://scripts/dummy/joints.gd")
 
 const N := 8
 const SPACING := 3.5

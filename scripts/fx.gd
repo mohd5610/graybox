@@ -2,6 +2,7 @@ extends Node
 ## Autoload "FX": blood particles, blood pools, bullet holes, synthesized sounds.
 
 signal slam(pos: Vector3, strength: float)
+signal slowmo_started(scale: float, recover_time: float)
 
 const MAX_POOLS := 420
 const MAX_HOLES := 140
@@ -23,6 +24,35 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_rng.randomize()
 	_build_resources()
+
+## Core pause contract: modes freeze effects through this, never by touching
+## process_mode directly.
+func set_paused(on: bool) -> void:
+	process_mode = Node.PROCESS_MODE_DISABLED if on else Node.PROCESS_MODE_ALWAYS
+
+## Free a one-shot effect node once the service is actually running again.
+## The cleanup timer itself already pauses with the tree (process_always=false);
+## this also covers a service-only pause (War pause does not pause the tree) so
+## a transient never vanishes behind a frozen frame.
+func _free_when_running(node: Node) -> void:
+	if not is_instance_valid(node):
+		return
+	if process_mode == Node.PROCESS_MODE_DISABLED or (is_inside_tree() and get_tree().paused):
+		if is_inside_tree():
+			get_tree().create_timer(0.2, false).timeout.connect(_free_when_running.bind(node))
+		return
+	node.queue_free()
+
+## Remove persistent world effects (blood pools, bullet holes) on a mode switch.
+func clear_all() -> void:
+	for p in _pools:
+		if is_instance_valid(p):
+			p.queue_free()
+	_pools.clear()
+	for h in _holes:
+		if is_instance_valid(h):
+			h.queue_free()
+	_holes.clear()
 
 func _build_resources() -> void:
 	var drop_mat := StandardMaterial3D.new()
@@ -77,6 +107,7 @@ func _build_resources() -> void:
 	_sounds["crack"] = _make_crack_sound()
 	_sounds["grunt"] = _make_grunt_sound()
 	_sounds["step"] = _make_step_sound()
+	_sounds["glass"] = _make_glass_sound()
 	_sounds["ambience"] = _make_ambience_sound()
 
 func _make_blood_texture() -> ImageTexture:
@@ -284,6 +315,41 @@ func _make_crack_sound() -> AudioStreamWAV:
 	st.data = data
 	return st
 
+func _make_glass_sound() -> AudioStreamWAV:
+	# a sharp pane shatter: noise burst plus a scatter of bright high partials
+	var rate := 22050
+	var n := int(rate * 0.55)
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	var r := RandomNumberGenerator.new()
+	r.seed = 6621
+	var hp_prev := 0.0
+	var lp := 0.0
+	var freqs := [2380.0, 3120.0, 4210.0, 5340.0, 6790.0]
+	var starts := [0.0, 0.015, 0.035, 0.06, 0.09]
+	var gains := [0.5, 0.4, 0.32, 0.25, 0.18]
+	for i in n:
+		var t := float(i) / float(rate)
+		var noise := r.randf_range(-1.0, 1.0)
+		lp = lerpf(lp, noise, 0.55)
+		var hp := lp - hp_prev
+		hp_prev = lp
+		var s := hp * exp(-t * 42.0) * 1.3
+		for k in freqs.size():
+			var start_t: float = starts[k]
+			var dt: float = t - start_t
+			if dt > 0.0:
+				s += sin(TAU * freqs[k] * dt) * exp(-dt * 14.0) * gains[k] * 0.35
+				s += sin(TAU * freqs[k] * 1.47 * dt) * exp(-dt * 22.0) * gains[k] * 0.16
+		s += sin(TAU * 190.0 * t) * exp(-t * 32.0) * 0.22
+		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 26000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.stereo = false
+	st.data = data
+	return st
+
 func _make_grunt_sound() -> AudioStreamWAV:
 	# a short voiced exhale with a formant, the sound a body makes going down
 	var rate := 22050
@@ -449,7 +515,7 @@ func blood_burst(pos: Vector3, dir: Vector3, amount: int, speed := 1.0, spread :
 	add_child(p)
 	p.global_position = pos
 	p.emitting = true
-	get_tree().create_timer(1.4).timeout.connect(p.queue_free)
+	get_tree().create_timer(1.4, false).timeout.connect(_free_when_running.bind(p))
 
 func blood_pool(pos: Vector3) -> void:
 	if not is_inside_tree():
@@ -558,7 +624,7 @@ func explosion(pos: Vector3, radius := 6.0) -> void:
 	add_child(sp)
 	sp.global_position = pos + Vector3.UP * 0.2
 	sp.emitting = true
-	get_tree().create_timer(3.0).timeout.connect(sp.queue_free)
+	get_tree().create_timer(3.0, false).timeout.connect(_free_when_running.bind(sp))
 	dust_burst(pos, Vector3.UP, 36, 4.5)
 	# scorch mark
 	var world := get_viewport().world_3d
@@ -579,6 +645,10 @@ func explosion(pos: Vector3, radius := 6.0) -> void:
 			var sz := 2.6
 			mi.global_transform = Transform3D(_surface_basis(hit.normal, _rng.randf_range(0.0, TAU)).scaled(Vector3(sz, sz, sz)), hit.position + hit.normal * 0.006)
 			_pools.append(mi)
+			while _pools.size() > MAX_POOLS:
+				var old: Node3D = _pools.pop_front()
+				if is_instance_valid(old):
+					old.queue_free()
 	play("shot", 8.0, 0.38)
 	play("thud", 4.0, 0.42)
 	play("shot", 2.0, 0.27)
@@ -592,14 +662,17 @@ func _dust_tex_ref() -> Texture2D:
 
 # ---------------------------------------------------------------- feel
 
-func slowmo(scale := 0.3, recover_time := 0.5) -> void:
+func slowmo(scale := 0.3, recover_time := 0.5, hold := 0.0) -> void:
 	if not is_inside_tree():
 		return
 	if _slowmo_tween != null and _slowmo_tween.is_valid():
 		_slowmo_tween.kill()
 	Engine.time_scale = scale
+	slowmo_started.emit(scale, recover_time)
 	_slowmo_tween = create_tween()
 	_slowmo_tween.set_ignore_time_scale(true)
+	if hold > 0.0:
+		_slowmo_tween.tween_interval(hold)
 	_slowmo_tween.tween_property(Engine, "time_scale", 1.0, recover_time).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 
 func dust_burst(pos: Vector3, normal: Vector3, amount := 10, speed := 1.4) -> void:
@@ -625,7 +698,7 @@ func dust_burst(pos: Vector3, normal: Vector3, amount := 10, speed := 1.4) -> vo
 	add_child(p)
 	p.global_position = pos + (normal if normal.length() > 0.01 else Vector3.UP) * 0.05
 	p.emitting = true
-	get_tree().create_timer(1.3).timeout.connect(p.queue_free)
+	get_tree().create_timer(1.3, false).timeout.connect(_free_when_running.bind(p))
 
 # ---------------------------------------------------------------- impacts
 
@@ -664,4 +737,4 @@ func wall_hit(pos: Vector3, normal: Vector3) -> void:
 	add_child(p)
 	p.global_position = pos + normal * 0.02
 	p.emitting = true
-	get_tree().create_timer(0.8).timeout.connect(p.queue_free)
+	get_tree().create_timer(0.8, false).timeout.connect(_free_when_running.bind(p))

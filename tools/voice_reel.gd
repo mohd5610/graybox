@@ -9,7 +9,7 @@ extends Node3D
 ## an audible check of the procedural voice. The numerical checks live in
 ## voice_check.gd.
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const HIT_GAP := 0.75
 const DMG := 7.0

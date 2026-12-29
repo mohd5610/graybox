@@ -169,7 +169,7 @@ func _build_corner() -> void:
 	menu.offset_left -= 84
 	menu.offset_right -= 14
 	menu.offset_top = 12
-	menu.pressed.connect(func(): battle.get_parent().return_to_menu())
+	menu.pressed.connect(func(): battle.request_menu())
 	_root.add_child(menu)
 
 	_place_label = _label("CLICK THE GROUND TO PLACE", 13, ORANGE)
@@ -305,18 +305,7 @@ func _set_delete_count(n: int) -> void:
 	_delete_label.text = str(_delete_count)
 
 func _delete_n() -> void:
-	for i in _delete_count:
-		if battle.selected.is_empty():
-			break
-		var u = battle.selected[battle.selected.size() - 1]
-		battle.selected.remove_at(battle.selected.size() - 1)
-		u.selected = false
-		battle.sim.remove_unit(u)
-		var v = battle.views.get(u.id)
-		if v != null:
-			v.queue_free()
-		battle.views.erase(u.id)
-	battle._sync_hud(true)
+	battle.delete_selected(_delete_count)
 	_refresh_counts()
 
 # ---------------------------------------------------------------- deck
@@ -327,6 +316,10 @@ func _build_category_deck() -> void:
 		var card = _category_card(cat)
 		_deck.add_child(card)
 	open_category = ""
+	# The fresh cards start at "0"; push the live totals into them right away
+	# instead of waiting for the next count *change* (the cache below would
+	# otherwise short-circuit and leave the rebuilt labels stale).
+	_refresh_counts(true)
 
 func _category_card(cat: Dictionary) -> Control:
 	var locked: bool = cat.locked
@@ -423,6 +416,9 @@ func pick_category_by_id(id: String) -> void:
 
 	for ukey in Data.units_in(id):
 		_deck.add_child(_unit_card(ukey))
+	# Same as the category deck: rebuilt unit cards start at "0", so refresh
+	# them from the live sim even when the counts themselves did not change.
+	_refresh_counts(true)
 
 func _unit_card(ukey: String) -> Control:
 	var def: Dictionary = Data.UNITS[ukey]
@@ -521,12 +517,17 @@ func go_back() -> bool:
 		return true
 	return false
 
-func escape() -> void:
+## Close the open category or cancel an armed unit. Returns true when it
+## consumed the key so the battle can fall through to the menu otherwise.
+func escape() -> bool:
 	if open_category != "":
 		_build_category_deck()
-	elif armed != "":
+		return true
+	if armed != "":
 		battle.disarm()
 		armed = ""
+		return true
+	return false
 
 # ---------------------------------------------------------------- refresh
 
@@ -547,18 +548,16 @@ func refresh(stats: Dictionary, force = false) -> void:
 	_mark(_focus_btn, bool(stats.get("focus", false)), Color(0.95, 0.75, 0.3))
 	if armed != stats.armed:
 		armed = stats.armed
-		_place_label.visible = armed != ""
+	_place_label.visible = armed != ""
 	_refresh_counts()
 
-func _refresh_counts() -> void:
+func _refresh_counts(force := false) -> void:
 	if battle == null:
 		return
 	var counts: Dictionary = battle.unit_counts()
-	if counts == _counts:
+	if not force and counts == _counts:
 		return
 	_counts = counts
-	for i in _root.get_child_count():
-		pass
 	_update_deck_counts(_deck, counts)
 	for cat in Data.CATEGORIES:
 		var total = 0

@@ -5,7 +5,7 @@ extends Node3D
 ##     --write-movie /tmp/lab/<name>.avi --fixed-fps 30 res://tools/motion_lab.tscn -- <scenario> [yaw_deg]
 ## Scenarios are listed in SCENARIOS below. Shots come from the camera side (-Z of the dummy faces camera).
 
-const PERSON = preload("res://scripts/person.gd")
+const PERSON = preload("res://scripts/dummy/dummy.gd")
 
 const SCENARIOS := {
 	# name: [[frame, part, damage, from_dir("front"|"back"|"left"|"right")], ...], total_frames

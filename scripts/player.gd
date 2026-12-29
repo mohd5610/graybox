@@ -1,6 +1,6 @@
 extends CharacterBody3D
 
-const AIBrain := preload("res://scripts/dummy_ai.gd")
+const AIBrain := preload("res://scripts/dummy/ai.gd")
 ## First-person controller with an AKM rifle viewmodel.
 
 signal hit_person
@@ -35,6 +35,9 @@ const GRENADE_THROW := 13.0
 const GRENADE_CD := 1.1
 const WEAPONS := ["RIFLE", "SHOTGUN", "GRENADE"]
 const GUN_BASE := Vector3(0.24, -0.24, -0.42)
+const AIM_FOV := 60.0
+const AIM_SPEED := 12.0
+const AIM_SPREAD_MULT := 0.55
 const FLY_MIN := 2.0
 const FLY_MAX := 40.0
 const FLY_BOUNDS_XZ := 21.4
@@ -68,7 +71,23 @@ var _pump: Node3D
 var _pump_t := 0.0
 var _switch_t := 0.0
 var _held_grenade: Node3D
-var sight_offset := Vector3(-0.235, 0.14208, 0.24)   # gun_ads uses this
+# Grenade bodies thrown by this player whose fuse has not gone off yet. They
+# live under the parent node, not the player, so the player has to clean them
+# up itself when a mode switch frees it.
+var _live_grenades: Array = []
+var sight_offset := Vector3(-0.235, 0.14208, 0.24)
+var base_fov := 82.0
+var ads_enabled := true
+var ads_blend := 0.0
+var crouching := false
+var _crouch_t := 0.0             # 0 standing .. 1 crouched
+var _col: CollisionShape3D
+var _cap: CapsuleShape3D
+var _eye_h := 1.62
+var _bob_t := 0.0
+var _land_dip := 0.0
+var _air_vel := 0.0
+var _was_air := false
 const SIGHTS := [Vector3(-0.235, 0.14208, 0.24), Vector3(-0.24, 0.166, 0.27), Vector3.ZERO]
 const MUZZLES := [Vector3(-0.005, 0.0612, -0.3731), Vector3(0.0, 0.062, -0.66), Vector3(0.0, 0.0, -0.1)]
 
@@ -76,18 +95,18 @@ func _ready() -> void:
 	collision_layer = 4
 	collision_mask = 1
 	floor_max_angle = deg_to_rad(46.0)
-	_register_actions()
 
-	var col := CollisionShape3D.new()
-	var cap := CapsuleShape3D.new()
-	cap.radius = 0.34
-	cap.height = 1.8
-	col.shape = cap
-	col.position = Vector3(0, 0.9, 0)
-	add_child(col)
+	_col = CollisionShape3D.new()
+	_cap = CapsuleShape3D.new()
+	_cap.radius = 0.34
+	_cap.height = 1.8
+	_col.shape = _cap
+	_col.position = Vector3(0, 0.9, 0)
+	add_child(_col)
 
+	base_fov = float(Settings.get_value("fov"))
 	camera = Camera3D.new()
-	camera.fov = 82.0
+	camera.fov = base_fov
 	camera.near = 0.05
 	camera.far = 400.0
 	camera.position = Vector3(0, 1.62, 0)
@@ -96,33 +115,8 @@ func _ready() -> void:
 	_build_gun()
 	_build_shotgun()
 	_build_grenade_model()
-	add_child(preload("res://scripts/gun_ads.gd").new())
 	weapon = -1
 	select_weapon(0)
-
-func _register_actions() -> void:
-	_keys("move_forward", [KEY_W])
-	_keys("move_back", [KEY_S])
-	_keys("move_left", [KEY_A])
-	_keys("move_right", [KEY_D])
-	_keys("jump", [KEY_SPACE])
-	_keys("sprint", [KEY_SHIFT])
-	_keys("reload", [KEY_R])
-	_keys("fly", [KEY_V])
-	_keys("fly_down", [KEY_CTRL])
-	if not InputMap.has_action("fire"):
-		InputMap.add_action("fire", 0.2)
-		var mb := InputEventMouseButton.new()
-		mb.button_index = MOUSE_BUTTON_LEFT
-		InputMap.action_add_event("fire", mb)
-
-func _keys(action: String, keys: Array) -> void:
-	if not InputMap.has_action(action):
-		InputMap.add_action(action, 0.2)
-	for k in keys:
-		var ev := InputEventKey.new()
-		ev.physical_keycode = k
-		InputMap.action_add_event(action, ev)
 
 func _build_gun() -> void:
 	gun_root = Node3D.new()
@@ -266,7 +260,7 @@ func _grenade_mesh() -> Node3D:
 func select_weapon(i: int) -> void:
 	if i == weapon and _models[i].visible:
 		return
-	if weapon != 2:
+	if weapon >= 0 and weapon != 2:
 		_ammo[weapon] = ammo
 	weapon = i
 	for k in _models.size():
@@ -280,6 +274,10 @@ func select_weapon(i: int) -> void:
 	_muzzle_marker.position = MUZZLES[i]
 	_muzzle_flash.position = MUZZLES[i] + Vector3(0, 0, -0.03)
 	_muzzle_light.position = MUZZLES[i] + Vector3(0, 0, -0.09)
+	# Coming back to the grenade after its post-throw reveal was skipped still
+	# has to show a grenade in the hand.
+	if i == 2 and is_instance_valid(_held_grenade):
+		_held_grenade.visible = true
 
 func _akm_material(set_name: String) -> StandardMaterial3D:
 	if _akm_mats.has(set_name):
@@ -320,12 +318,17 @@ func _make_flash_texture() -> ImageTexture:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var mm: InputEventMouseMotion = event
-		rotation.y -= mm.relative.x * MOUSE_SENS
-		pitch = clampf(pitch - mm.relative.y * MOUSE_SENS, -1.5, 1.5)
+		var sens: float = float(Settings.get_value("mouse_sensitivity"))
+		rotation.y -= mm.relative.x * sens
+		pitch = clampf(pitch - mm.relative.y * sens, -1.5, 1.5)
 	elif event.is_action_pressed("reload"):
 		_start_reload()
-	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode in [KEY_1, KEY_2, KEY_3]:
-		select_weapon([KEY_1, KEY_2, KEY_3].find(event.physical_keycode))
+	elif event.is_action_pressed("weapon_1"):
+		select_weapon(0)
+	elif event.is_action_pressed("weapon_2"):
+		select_weapon(1)
+	elif event.is_action_pressed("weapon_3"):
+		select_weapon(2)
 	elif event.is_action_pressed("fly"):
 		set_flying(not flying)
 	elif event is InputEventMouseButton and event.pressed and flying:
@@ -338,11 +341,42 @@ func _unhandled_input(event: InputEvent) -> void:
 func set_flying(on: bool) -> void:
 	flying = on
 	velocity = Vector3.ZERO
+	if on:
+		crouching = false
+		_crouch_t = 0.0
+		_cap.height = 1.8
+		_col.position.y = 0.9
+		_eye_h = 1.62
+
+func _can_stand() -> bool:
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsShapeQueryParameters3D.new()
+	var probe := CapsuleShape3D.new()
+	probe.radius = _cap.radius
+	probe.height = 1.8
+	q.shape = probe
+	q.transform = Transform3D(Basis.IDENTITY, global_position + Vector3(0, 0.9, 0))
+	q.collision_mask = 1
+	q.exclude = [get_rid()]
+	return space.intersect_shape(q, 1).is_empty()
 
 func add_shake(amount: float) -> void:
 	shake = clampf(shake + amount, 0.0, 1.0)
 
 func _process(delta: float) -> void:
+	base_fov = float(Settings.get_value("fov"))
+	if camera:
+		camera.fov = base_fov
+	_land_dip = lerpf(_land_dip, 0.0, clampf(delta * 9.0, 0.0, 1.0))
+	var hspeed := Vector2(velocity.x, velocity.z).length()
+	var bob_amt := 0.0
+	if is_on_floor() and not flying and hspeed > 0.2:
+		_bob_t += delta * (5.2 + hspeed * 0.75)
+		bob_amt = clampf(hspeed / SPRINT_SPEED, 0.0, 1.0)
+	var bob_y := sin(_bob_t * 2.0) * 0.022 * bob_amt
+	var bob_x := cos(_bob_t) * 0.011 * bob_amt
+	if camera:
+		camera.position = Vector3(bob_x, _eye_h + bob_y - _land_dip, 0.0)
 	fire_cd = maxf(0.0, fire_cd - delta)
 	spread = maxf(0.0, spread - delta * 3.0)
 	kick = lerpf(kick, 0.0, clampf(delta * 13.0, 0.0, 1.0))
@@ -358,8 +392,18 @@ func _process(delta: float) -> void:
 	if gun_root:
 		var sw := sin(clampf(_switch_t / 0.32, 0.0, 1.0) * PI * 0.5)
 		var kz := 0.05 if weapon == 0 else 0.09
-		gun_root.position = GUN_BASE + Vector3(0, kick * 0.010 - sw * 0.22, kick * kz)
+		gun_root.position = GUN_BASE + Vector3(bob_x * 0.55, kick * 0.010 - sw * 0.22 + bob_y * 0.65 - _land_dip * 0.5, kick * kz)
 		gun_root.rotation.x = -kick * (0.06 if weapon == 0 else 0.16) - sw * 0.6
+		gun_root.rotation.z = bob_x * 0.9
+	# Aim down sights (RMB), after the base viewmodel pose so it sits on top.
+	if camera and gun_root:
+		var aiming: bool = ads_enabled and weapon != 2 and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim") and not reloading
+		ads_blend = move_toward(ads_blend, 1.0 if aiming else 0.0, delta * AIM_SPEED)
+		var at := ads_blend * ads_blend * (3.0 - 2.0 * ads_blend)
+		camera.fov = lerpf(base_fov, AIM_FOV, at)
+		gun_root.position += sight_offset * at
+		gun_root.rotation.y = lerpf(deg_to_rad(-1.5), 0.0, at)
+		aim_spread_scale = lerpf(1.0, AIM_SPREAD_MULT, at)
 	if _pump != null:
 		# rack the pump: back and forward again after the shot
 		_pump_t = maxf(0.0, _pump_t - delta)
@@ -397,17 +441,41 @@ func _physics_process(delta: float) -> void:
 			_try_fire()
 		return
 
-	if is_on_floor():
+	# Crouch (hold Ctrl). Stand back up only when there is headroom.
+	var want_crouch := Input.is_action_pressed("crouch") and not Input.is_action_pressed("sprint")
+	if want_crouch:
+		crouching = true
+	elif crouching and _can_stand():
+		crouching = false
+	_crouch_t = move_toward(_crouch_t, 1.0 if crouching else 0.0, delta * 9.0)
+	var ch := lerpf(1.8, 1.15, _crouch_t)
+	_cap.height = ch
+	_col.position.y = ch * 0.5
+	_eye_h = lerpf(1.62, 1.04, _crouch_t)
+
+	var grounded := is_on_floor()
+	if not grounded:
+		_air_vel = minf(_air_vel, velocity.y)
+	elif _was_air:
+		_land_dip = clampf(-_air_vel * 0.014, 0.0, 0.18)
+		_air_vel = 0.0
+	_was_air = not grounded
+
+	if grounded:
 		if velocity.y < 0.0:
 			velocity.y = 0.0
-		if Input.is_action_just_pressed("jump"):
+		if Input.is_action_just_pressed("jump") and not crouching:
 			velocity.y = JUMP_VELOCITY
 	else:
 		velocity.y -= GRAVITY * delta
 
 	var input := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var dir := (transform.basis * Vector3(input.x, 0.0, input.y)).normalized()
-	var target_speed := SPRINT_SPEED if Input.is_action_pressed("sprint") and input.y < 0.0 else SPEED
+	var target_speed := SPEED
+	if crouching:
+		target_speed = 2.9
+	elif Input.is_action_pressed("sprint") and input.y < 0.0:
+		target_speed = SPRINT_SPEED
 	velocity.x = move_toward(velocity.x, dir.x * target_speed, ACCEL * delta)
 	velocity.z = move_toward(velocity.z, dir.z * target_speed, ACCEL * delta)
 	move_and_slide()
@@ -445,11 +513,8 @@ func _try_fire() -> void:
 	cam_dir = (cam_dir + cam_basis.x * randf_range(-s, s) + cam_basis.y * randf_range(-s, s)).normalized()
 
 	var space := get_world_3d().direct_space_state
-	# 1) Camera-centre ray: exactly where the crosshair lands.
-	var cam_q := PhysicsRayQueryParameters3D.create(cam_origin, cam_origin + cam_dir * RANGE, BULLET_MASK)
-	cam_q.exclude = [get_rid()]
-	cam_q.collide_with_areas = false
-	var cam_hit := space.intersect_ray(cam_q)
+	# 1) Camera-centre ray: exactly where the crosshair lands (looks through glass).
+	var cam_hit := _aim_hit(space, cam_origin, cam_dir)
 	var aim_point: Vector3 = cam_origin + cam_dir * RANGE
 	if not cam_hit.is_empty():
 		aim_point = cam_hit.position
@@ -464,10 +529,7 @@ func _try_fire() -> void:
 		bullet_dir = cam_dir
 	bullet_dir = bullet_dir.normalized()
 
-	var q := PhysicsRayQueryParameters3D.create(muzzle_pos, muzzle_pos + bullet_dir * RANGE, BULLET_MASK)
-	q.exclude = [get_rid()]
-	q.collide_with_areas = false
-	var hit := space.intersect_ray(q)
+	var hit := _trace_bullet(space, muzzle_pos, bullet_dir)
 	_report_shot(muzzle_pos, hit, bullet_dir)
 	if not hit.is_empty():
 		var col = hit.collider
@@ -477,17 +539,59 @@ func _try_fire() -> void:
 			var part: String = col.get_meta("part")
 			if is_instance_valid(person):
 				person.take_hit(part, hit_pos, bullet_dir, DAMAGE)
+			add_shake(0.16)
 			hit_person.emit()
-		else:
+		elif col == null or not col.has_meta("glass_pane"):
 			FX.wall_hit(hit_pos, hit.normal)
+
+## Camera aim ray: ignores intact glass so the crosshair can line up a shot on
+## something behind a window. Glass is broken by the muzzle ray (_trace_bullet).
+func _aim_hit(space: PhysicsDirectSpaceState3D, from: Vector3, dir: Vector3) -> Dictionary:
+	var excl: Array = [get_rid()]
+	var start := from
+	for i in 4:
+		var q := PhysicsRayQueryParameters3D.create(start, start + dir * RANGE, BULLET_MASK)
+		q.exclude = excl
+		q.collide_with_areas = false
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			return hit
+		var col = hit.collider
+		if col != null and col.has_meta("glass_pane") and col is CollisionObject3D:
+			excl.append((col as CollisionObject3D).get_rid())
+			start = hit.position + dir * 0.03
+			continue
+		return hit
+	return {}
+
+## Bullet ray: shatters the first glass pane it meets and keeps going through
+## to the next hit, so a shot through a window can still hit someone inside.
+func _trace_bullet(space: PhysicsDirectSpaceState3D, from: Vector3, dir: Vector3) -> Dictionary:
+	var excl: Array = [get_rid()]
+	var start := from
+	for i in 4:
+		var q := PhysicsRayQueryParameters3D.create(start, start + dir * RANGE, BULLET_MASK)
+		q.exclude = excl
+		q.collide_with_areas = false
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			return hit
+		var col = hit.collider
+		if col != null and col.has_meta("glass_pane"):
+			if col.has_method("shatter"):
+				col.shatter(hit.position, dir, false)
+			if col is CollisionObject3D:
+				excl.append((col as CollisionObject3D).get_rid())
+			start = hit.position + dir * 0.03
+			continue
+		return hit
+	return {}
 
 ## The camera-ray / muzzle-ray pair of one projectile (see _try_fire).
 func _shoot_ray(cam_dir: Vector3, damage: float, impulse: float) -> bool:
 	var space := get_world_3d().direct_space_state
 	var cam_origin := camera.global_position
-	var cam_q := PhysicsRayQueryParameters3D.create(cam_origin, cam_origin + cam_dir * RANGE, BULLET_MASK)
-	cam_q.exclude = [get_rid()]
-	var cam_hit := space.intersect_ray(cam_q)
+	var cam_hit := _aim_hit(space, cam_origin, cam_dir)
 	var aim_point: Vector3 = cam_origin + cam_dir * RANGE
 	if not cam_hit.is_empty():
 		aim_point = cam_hit.position
@@ -496,9 +600,7 @@ func _shoot_ray(cam_dir: Vector3, damage: float, impulse: float) -> bool:
 	if bullet_dir.length() < 0.25:
 		bullet_dir = cam_dir
 	bullet_dir = bullet_dir.normalized()
-	var q := PhysicsRayQueryParameters3D.create(muzzle_pos, muzzle_pos + bullet_dir * RANGE, BULLET_MASK)
-	q.exclude = [get_rid()]
-	var hit := space.intersect_ray(q)
+	var hit := _trace_bullet(space, muzzle_pos, bullet_dir)
 	_report_shot(muzzle_pos, hit, bullet_dir)
 	if hit.is_empty():
 		return false
@@ -508,7 +610,8 @@ func _shoot_ray(cam_dir: Vector3, damage: float, impulse: float) -> bool:
 		if is_instance_valid(person):
 			person.take_hit(String(col.get_meta("part")), hit.position, bullet_dir, damage, impulse)
 		return true
-	FX.wall_hit(hit.position, hit.normal)
+	if col == null or not col.has_meta("glass_pane"):
+		FX.wall_hit(hit.position, hit.normal)
 	return false
 
 func _fire_shotgun() -> void:
@@ -537,6 +640,10 @@ func _fire_shotgun() -> void:
 		hit_person.emit()
 
 func _throw_grenade() -> void:
+	if not is_inside_tree() or is_queued_for_deletion() or get_tree().paused:
+		return
+	if camera == null or get_parent() == null:
+		return
 	fire_cd = GRENADE_CD
 	_switch_t = 0.0
 	var g := RigidBody3D.new()
@@ -562,25 +669,64 @@ func _throw_grenade() -> void:
 	g.linear_velocity = (-cb.z * GRENADE_THROW + Vector3.UP * 2.4) + Vector3(velocity.x, 0.0, velocity.z)
 	g.angular_velocity = cb.x * -9.0
 	kick = 0.6
-	_held_grenade.visible = false
-	get_tree().create_timer(0.6).timeout.connect(_show_held_grenade)
+	if is_instance_valid(_held_grenade):
+		_held_grenade.visible = false
+	_live_grenades.append(g)
+	# Both timers follow the scene tree, so pausing the game pauses the fuse and
+	# the held-grenade reveal instead of letting them run behind a menu.
+	get_tree().create_timer(0.6, false).timeout.connect(_show_held_grenade)
 	get_tree().create_timer(GRENADE_FUSE, false, true).timeout.connect(_explode.bind(g))
 
 func _show_held_grenade() -> void:
+	# The reveal only belongs to a player that still exists, still has the
+	# grenade out and is not being torn down by a mode/map switch.
+	if not is_inside_tree() or is_queued_for_deletion() or weapon != 2:
+		return
+	if get_tree().paused:
+		return
 	if is_instance_valid(_held_grenade):
 		_held_grenade.visible = true
 
 func _explode(g: RigidBody3D) -> void:
-	if not is_instance_valid(g):
+	_live_grenades.erase(g)
+	# A fuse that comes due while the player is leaving the tree (mode switch,
+	# map swap, quit) is retired quietly instead of blasting the next mode.
+	if not is_inside_tree() or is_queued_for_deletion() or not is_instance_valid(g):
+		if is_instance_valid(g):
+			g.queue_free()
+		return
+	# Paused fuses are already held by the pause-aware timer; this is a second
+	# line of defence for a callback invoked manually while the tree is frozen.
+	if get_tree().paused:
+		g.queue_free()
 		return
 	var pos := g.global_position
 	g.queue_free()
 	explode_at(pos)
 
+func _exit_tree() -> void:
+	# A frag thrown just before a mode switch or map swap must not survive the
+	# player and go off later in the menu or the next run.
+	for g in _live_grenades:
+		if is_instance_valid(g):
+			g.queue_free()
+	_live_grenades.clear()
+
 ## Blast at `pos`: every person in range is hit (falloff with distance).
 func explode_at(pos: Vector3, radius := GRENADE_RADIUS, power := 1.0) -> void:
+	if not is_inside_tree() or is_queued_for_deletion() or get_tree().paused:
+		return
 	FX.explosion(pos, radius)
 	AIBrain.report_noise(pos, radius * 3.0)
+	# The blast blows out every breakable pane in range.
+	for g in get_tree().get_nodes_in_group("voxel_glass"):
+		if is_instance_valid(g) and g is Node3D and g.has_method("shatter"):
+			var pane: Node3D = g as Node3D
+			if pane.global_position.distance_to(pos) < radius + 1.2:
+				var push: Vector3 = pane.global_position - pos
+				if push.length() < 0.05:
+					push = Vector3.UP
+				g.shatter(pos, push, true)
 	var any := false
 	for p in get_tree().get_nodes_in_group("people"):
 		if is_instance_valid(p) and (p as Node3D).global_position.distance_to(pos) < radius + 1.5:

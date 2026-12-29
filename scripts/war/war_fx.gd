@@ -130,7 +130,6 @@ func blood_burst(pos: Vector3, dir: Vector3, amount: int, power = 1.0) -> void:
 			"life": _rng.randf_range(0.35, 0.8),
 			"age": 0.0,
 			"size": _rng.randf_range(0.012, 0.032),
-			"rest": false,
 		})
 
 func blood_mist(pos: Vector3, dir: Vector3) -> void:
@@ -144,7 +143,6 @@ func blood_mist(pos: Vector3, dir: Vector3) -> void:
 			"life": _rng.randf_range(0.5, 0.9),
 			"age": 0.0,
 			"size": _rng.randf_range(0.04, 0.075),
-			"rest": true,
 		})
 
 func muzzle(pos: Vector3, dir: Vector3, scale = 1.0) -> void:
@@ -180,13 +178,27 @@ func wall_hit(pos: Vector3, normal: Vector3) -> void:
 			"life": _rng.randf_range(0.2, 0.4),
 			"age": 0.0,
 			"size": _rng.randf_range(0.012, 0.028),
-			"rest": true,
 		})
 
 func blood_pool(pos: Vector3, size = 1.0) -> void:
 	_pool.append({"pos": Vector3(pos.x, 0.012, pos.z), "age": 0.0, "max": size})
 	while _pool.size() > MAX_POOLS:
 		_pool.pop_front()
+
+## A wounded soldier dragging himself along leaves a drip trail: a couple of
+## small drops fall from his body and settle on the ground he is crawling on.
+func blood_drip(pos: Vector3, size = 0.12) -> void:
+	for i in 2:
+		if _drops.size() >= MAX_BLOOD:
+			break
+		_drops.append({
+			"pos": Vector3(pos.x + _rng.randf_range(-0.18, 0.18), pos.y + _rng.randf_range(0.18, 0.42), pos.z + _rng.randf_range(-0.18, 0.18)),
+			"vel": Vector3(_rng.randf_range(-0.15, 0.15), -0.3, _rng.randf_range(-0.15, 0.15)),
+			"life": _rng.randf_range(0.5, 0.85),
+			"age": 0.0,
+			"size": size * _rng.randf_range(0.55, 1.0),
+			"floor": pos.y + 0.02,
+		})
 
 func clear() -> void:
 	_drops.clear()
@@ -206,9 +218,10 @@ func step(dt: float) -> void:
 		var v: Vector3 = d.vel
 		v.y -= 9.8 * dt
 		d.vel = v
+		var floor_y: float = float(d.get("floor", 0.02))
 		var p: Vector3 = d.pos + v * dt
-		if p.y < 0.02:
-			p.y = 0.02
+		if p.y < floor_y:
+			p.y = floor_y
 			# settle into a small splat on the floor
 			d.vel = Vector3.ZERO
 		d.pos = p

@@ -7,7 +7,7 @@ extends Node3D
 ##
 ## Purely for watching the behaviour; the assertions live in slip_bench.gd.
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const WALK_SPEED := 2.4
 const POOL_AT := Vector3(0.0, 0.02, 0.0)

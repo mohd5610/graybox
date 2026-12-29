@@ -1,6 +1,6 @@
 extends SceneTree
 ## Run: godot --headless --path . -s res://tools/reaction_bench.gd
-const Reactions = preload("res://scripts/dummy_reactions.gd")
+const Reactions = preload("res://scripts/dummy/reactions.gd")
 
 func _initialize() -> void:
 	var ids := {}

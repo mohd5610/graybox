@@ -15,7 +15,7 @@ extends Node3D
 ## pool of blood on the floor only forms under a body that bled out; the
 ## bleeding that makes it is covered by the gore tests.
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const WALK := Vector3(1.25, 0.0, 0.0)
 const CLEAN_TIME := 3.0

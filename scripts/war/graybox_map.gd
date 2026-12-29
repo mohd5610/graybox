@@ -209,7 +209,7 @@ func _build_ramp() -> void:
 	var run: float = RAMP_X1 - RAMP_X0
 	var rise: float = DECK_H
 	var length: float = sqrt(run * run + rise * rise)
-	var angle: float = -atan2(rise, -run)
+	var angle: float = -atan2(rise, run)
 	var mid := Vector3((RAMP_X0 + RAMP_X1) * 0.5, DECK_H * 0.5, (RAMP_Z0 + RAMP_Z1) * 0.5)
 	_box(mid + Vector3(0, -0.16 * cos(angle), 0), Vector3(length, 0.3, RAMP_Z1 - RAMP_Z0),
 		Color(0.44, 0.45, 0.47), Vector3(0, 0, angle), false)

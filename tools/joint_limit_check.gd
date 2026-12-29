@@ -5,8 +5,8 @@ extends Node3D
 ## the anatomical range that is (Joints.overshoot). Exit code 1 if any joint
 ## ends more than 25 deg past its range or separates by more than 15 cm.
 ## Run: godot --headless --path . --fixed-fps 60 res://tools/joint_limit_check.tscn
-const PERSON = preload("res://scripts/person.gd")
-const J = preload("res://scripts/body_joints.gd")
+const PERSON = preload("res://scripts/dummy/dummy.gd")
+const J = preload("res://scripts/dummy/joints.gd")
 var p
 var cases := []
 var ci := -1

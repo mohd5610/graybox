@@ -1,5 +1,10 @@
 ; Engine configuration file.
-; GRAYBOX - a gore sandbox
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
 
 config_version=5
 
@@ -9,23 +14,22 @@ config/name="GRAYBOX"
 config/description="First-person sandbox with realistic localized damage."
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
-boot_splash/show_image=false
 boot_splash/bg_color=Color(0.04, 0.04, 0.05, 1)
+boot_splash/show_image=false
 
 [autoload]
 
 FX="*res://scripts/fx.gd"
 Gore="*res://scripts/gore.gd"
+Settings="*res://scripts/settings.gd"
 
 [display]
 
 window/size/viewport_width=1280
 window/size/viewport_height=720
-window/vsync/vsync_mode=1
 
 [physics]
 
-common/physics_ticks_per_second=60
 3d/physics_engine="Jolt Physics"
 jolt_physics_3d/simulation/velocity_steps=12
 jolt_physics_3d/simulation/position_steps=4
@@ -35,4 +39,3 @@ jolt_physics_3d/simulation/position_steps=4
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 environment/defaults/default_clear_color=Color(0.05, 0.05, 0.06, 1)
-anti_aliasing/quality/msaa_3d=0

@@ -27,6 +27,8 @@ func _ready() -> void:
 	await _test_routes()
 	await _test_squad_orders()
 	await _test_corpse_wounds()
+	_test_corpse_carries_hits()
+	_test_fixes()
 	await _test_perf()
 	_test_pacing()
 	print("RESULT passes=", passes, " fails=", fails)
@@ -383,6 +385,112 @@ func _test_corpse_wounds() -> void:
 	ok("corpse is built", body != null)
 	ok("wounds carry onto the corpse", holes >= 2, "torso meshes=%d" % holes)
 	battle.corpses.clear()
+
+## The death path, not just the corpse constructor: marks collected while the
+## soldier was standing have to survive _on_unit_died and reach the ragdoll.
+## Also checks that a settled body stays frozen across pause and resume.
+func _test_corpse_carries_hits() -> void:
+	_fresh()
+	battle.corpses.clear()
+	battle.corpses.enabled = true
+	sim.spawn("ak47_soldier", "blue", "attack", Vector3(2, 0, 0), 1)
+	var u = sim.units[0]
+	battle.debug_camera(Vector3(2, 1, 0), 12.0, 0.4)
+	battle._wound_marks[u.id] = [
+		{"part": "torso", "point": Vector3(2.0, 1.25, 0.11), "dir": Vector3(0, 0, -1), "damage": 34.0},
+		{"part": "torso", "point": Vector3(2.09, 1.34, 0.11), "dir": Vector3(0, 0, -1), "damage": 34.0},
+		{"part": "thigh_l", "point": Vector3(1.88, 0.78, 0.07), "dir": Vector3(0, 0, -1), "damage": 34.0},
+	]
+	var before: int = battle.corpses.spawned
+	battle._on_unit_died(u)
+	ok("a death within reach builds a ragdoll", battle.corpses.spawned == before + 1, "%d -> %d" % [before, battle.corpses.spawned])
+	var body = battle.corpses.bodies[battle.corpses.bodies.size() - 1].node if battle.corpses.bodies.size() > 0 else null
+	var holes := 0
+	if body != null and body.parts.has("torso"):
+		for c in body.parts["torso"].get_children():
+			if c is MeshInstance3D:
+				holes += 1
+	ok("a dead soldier's collected wounds reach the ragdoll", holes >= 2, "torso meshes=%d" % holes)
+	ok("wound marks are cleared after death", not battle._wound_marks.has(u.id))
+	if body != null:
+		var b: Dictionary = battle.corpses.bodies[battle.corpses.bodies.size() - 1]
+		b["settled"] = true
+		for pname in body.parts:
+			body.parts[pname].freeze = true
+		body.process_mode = Node.PROCESS_MODE_DISABLED
+		battle.corpses.set_paused(true)
+		battle.corpses.set_paused(false)
+		ok("pause and resume leave a settled corpse frozen", body.parts["torso"].freeze and body.process_mode == Node.PROCESS_MODE_DISABLED)
+	battle.corpses.clear()
+	battle.debug_focus = null
+
+## Regression checks for the bug-fix pass: HUD arming label, delete cleanup,
+## dead units dropping out of the selection, elevated ragdoll spawns, the
+## visual ramp matching the simulated slope, and slopes without flat walk boxes.
+func _test_fixes() -> void:
+	_fresh()
+	battle.corpses.clear()
+	battle.debug_focus = null
+	# dead unit must leave the selection
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(2, 0, 0), 1)
+	var u = sim.units[0]
+	battle.debug_camera(Vector3(2, 1, 0), 12.0, 0.4)
+	u.selected = true
+	battle.selected.append(u)
+	sim._die(u, "red", Vector3.FORWARD, 0)
+	ok("dead unit leaves the selection", not battle.selected.has(u))
+	ok("dead unit is unselected", not u.selected)
+	battle.corpses.clear()
+	battle.debug_focus = null
+
+	# delete button clears per-unit tracking state too
+	_fresh()
+	battle.corpses.clear()
+	sim.spawn("ak47_soldier", "blue", "defend", Vector3(4, 0, 4), 1)
+	var d = sim.units[0]
+	d.selected = true
+	battle.selected.append(d)
+	battle._step_t[d.id] = 0.5
+	battle._trail_t[d.id] = 0.5
+	battle._wound_marks[d.id] = []
+	battle.hud._set_delete_count(1)
+	battle.hud._delete_n()
+	ok("delete button removes the unit", not sim.units.has(d))
+	ok("delete button clears step/trail/wound state", not battle._step_t.has(d.id) and not battle._trail_t.has(d.id) and not battle._wound_marks.has(d.id))
+
+	# arming from the deck shows the placement prompt
+	battle.hud._arm("ak47_soldier")
+	ok("arming from the deck shows the place label", battle.hud._place_label.visible)
+	battle.disarm()
+	ok("disarming hides the place label", not battle.hud._place_label.visible)
+
+	# corpses spawn at the elevation they died at (deck / ramp), not at y=0
+	var elevated = battle.corpses.spawn(Vector3(0, 1.8, 0), 0.0, "blue", Vector3.FORWARD, "torso", 1.0)
+	ok("corpse spawns at death height", elevated != null and absf(elevated.position.y - 1.8) < 0.05, str(elevated.position.y if elevated != null else -1.0))
+	battle.corpses.clear()
+
+	# the ramp mesh must descend toward the floor side, not the deck side
+	var length: float = sqrt(5.0 * 5.0 + 1.8 * 1.8)
+	var ramp_node: MeshInstance3D = null
+	for c in battle.map.get_children():
+		if c is MeshInstance3D and c.mesh is BoxMesh:
+			var bsz: Vector3 = (c.mesh as BoxMesh).size
+			if absf(bsz.x - length) < 0.05 and absf(bsz.z - 3.0) < 0.05:
+				ramp_node = c
+				break
+	ok("ramp mesh found", ramp_node != null)
+	if ramp_node != null:
+		var rsz: Vector3 = (ramp_node.mesh as BoxMesh).size
+		var low_end: Vector3 = ramp_node.to_global(Vector3(rsz.x * 0.5, 0, 0))
+		ok("ramp mesh descends toward the floor side", low_end.x > -11.3 and low_end.y < 0.2, str(low_end))
+
+	# terrain support must work on slopes even when no flat walk box exists
+	var S2 = load("res://scripts/war/war_sim.gd")
+	var s2 = S2.new()
+	s2.slopes = [{"x0": 0.0, "x1": 10.0, "z0": 0.0, "z1": 10.0, "h0": 0.0, "h1": 2.0}]
+	s2._ensure_terrain()
+	ok("support_h works on slopes without walk boxes", absf(s2.support_h(5.0, 5.0) - 1.0) < 0.01, str(s2.support_h(5.0, 5.0)))
+	ok("ground_h works on slopes without walk boxes", absf(s2.ground_h(5.0, 5.0, 0.8) - 1.0) < 0.01, str(s2.ground_h(5.0, 5.0, 0.8)))
 
 func _test_perf() -> void:
 	_fresh()

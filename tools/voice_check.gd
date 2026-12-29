@@ -11,7 +11,7 @@ extends Node3D
 ##   * the pitch variants really differ (low variant is longer period)
 ## It also writes WAVs to /tmp/voice/ so a spectrogram can be inspected.
 
-const Bank := preload("res://scripts/voice_bank.gd")
+const Bank := preload("res://scripts/dummy/voice.gd")
 const OUT := "/tmp/voice/"
 
 var fails := 0
@@ -65,8 +65,8 @@ func _run() -> void:
 	_check(zh > zl * 1.15, "high voice grunt crosses zero faster than low (%.0f vs %.0f/s)" % [zh, zl])
 	_check(Bank.cached_count() == Bank.NAMES.size() * 3, "all %d buffers cached" % (Bank.NAMES.size() * 3))
 
-	# body audio mapping sanity: this is the table person.gd relies on
-	_check(_has_all(), "every sound person.gd asks for exists")
+	# body audio mapping sanity: this is the table audio.gd relies on
+	_check(_has_all(), "every sound audio.gd asks for exists")
 
 	print("VOICE_CHECK %s (%d fails)" % ["PASS" if fails == 0 else "FAIL", fails])
 	get_tree().quit(0 if fails == 0 else 1)

@@ -105,9 +105,15 @@ static func _mat_team(team: String) -> StandardMaterial3D:
 	var key = "body_" + team
 	if not _mats.has(key):
 		var m = StandardMaterial3D.new()
-		m.albedo_color = Color(0.16, 0.36, 0.92) if team == "blue" else Color(0.86, 0.17, 0.19)
-		m.roughness = 0.62
-		m.metallic_specular = 0.35
+		# a dyed combat cloth, not a neon toy: still clearly blue / red, matte,
+		# with a thin team-tinted rim so the silhouette reads on gray walls
+		m.albedo_color = Color(0.13, 0.28, 0.62) if team == "blue" else Color(0.64, 0.15, 0.16)
+		m.roughness = 0.78
+		m.metallic = 0.0
+		m.metallic_specular = 0.28
+		m.rim_enabled = true
+		m.rim = 0.45
+		m.rim_tint = 0.55
 		_mats[key] = m
 	return _mats[key]
 
@@ -115,8 +121,14 @@ static func _mat_gear(team: String) -> StandardMaterial3D:
 	var key = "gear_" + team
 	if not _mats.has(key):
 		var m = StandardMaterial3D.new()
-		m.albedo_color = Color(0.09, 0.16, 0.34) if team == "blue" else Color(0.34, 0.08, 0.09)
-		m.roughness = 0.8
+		# webbing and armour: darker than the uniform, a shade of the team colour
+		m.albedo_color = Color(0.075, 0.10, 0.165) if team == "blue" else Color(0.165, 0.075, 0.085)
+		m.roughness = 0.86
+		m.metallic = 0.0
+		m.metallic_specular = 0.34
+		m.rim_enabled = true
+		m.rim = 0.35
+		m.rim_tint = 0.40
 		_mats[key] = m
 	return _mats[key]
 
@@ -129,41 +141,43 @@ static func _mat_gun_white(kind: String) -> StandardMaterial3D:
 	if not _mats.has(key):
 		var m = StandardMaterial3D.new()
 		if kind == "wood":
-			m.albedo_color = Color(0.93, 0.92, 0.89)
-			m.roughness = 0.66
+			m.albedo_color = Color(0.88, 0.86, 0.81)
+			m.roughness = 0.68
 			m.metallic = 0.0
-			m.metallic_specular = 0.28
+			m.metallic_specular = 0.26
 		else:
-			m.albedo_color = Color(0.90, 0.92, 0.95)
-			m.roughness = 0.34
-			m.metallic = 0.38
-			m.metallic_specular = 0.65
+			m.albedo_color = Color(0.85, 0.87, 0.90)
+			m.roughness = 0.40
+			m.metallic = 0.28
+			m.metallic_specular = 0.60
 		_mats[key] = m
 	return _mats[key]
 
 static func _mat_glove() -> StandardMaterial3D:
 	if not _mats.has("glove"):
 		var m = StandardMaterial3D.new()
-		m.albedo_color = Color(0.10, 0.10, 0.11)
-		m.roughness = 0.78
-		m.metallic_specular = 0.2
+		m.albedo_color = Color(0.13, 0.125, 0.12)
+		m.roughness = 0.82
+		m.metallic_specular = 0.22
 		_mats["glove"] = m
 	return _mats["glove"]
 
 static func _mat_skin() -> StandardMaterial3D:
 	if not _mats.has("skin"):
 		var m = StandardMaterial3D.new()
-		m.albedo_color = Color(0.66, 0.55, 0.46)
-		m.roughness = 0.7
+		# warmer than the mannequin beige so the face / neck read as skin
+		m.albedo_color = Color(0.72, 0.53, 0.41)
+		m.roughness = 0.64
+		m.metallic_specular = 0.3
 		_mats["skin"] = m
 	return _mats["skin"]
 
 static func _mat_dark() -> StandardMaterial3D:
 	if not _mats.has("dark"):
 		var m = StandardMaterial3D.new()
-		m.albedo_color = Color(0.075, 0.08, 0.09)
-		m.roughness = 0.55
-		m.metallic_specular = 0.5
+		m.albedo_color = Color(0.055, 0.058, 0.065)
+		m.roughness = 0.5
+		m.metallic_specular = 0.45
 		_mats["dark"] = m
 	return _mats["dark"]
 
@@ -344,6 +358,14 @@ func _build_gear(gear_mat: Material) -> void:
 	pouch.size = Vector3(tw * 0.17, th * 0.13, td * 0.16)
 	var strap := BoxMesh.new()
 	strap.size = Vector3(tw * 0.11, th * 0.14, td * 0.90)
+	# assault pack with a radio and whip antenna on the back: reads as a
+	# soldier from behind / in silhouette, merged into the carrier mesh
+	var pack := BoxMesh.new()
+	pack.size = Vector3(tw * 0.58, th * 0.46, td * 0.30)
+	var radio := BoxMesh.new()
+	radio.size = Vector3(tw * 0.17, th * 0.20, td * 0.14)
+	var whip := BoxMesh.new()
+	whip.size = Vector3(0.010, th * 0.60, 0.010)
 	var carrier := MeshInstance3D.new()
 	carrier.mesh = _merged([
 		[plate, Transform3D(Basis.IDENTITY, Vector3(0, th * 0.08, 0))],
@@ -352,6 +374,9 @@ func _build_gear(gear_mat: Material) -> void:
 		[pouch, Transform3D(Basis.IDENTITY, Vector3(tw * 0.24, th * 0.02, -td * 0.52))],
 		[strap, Transform3D(Basis.IDENTITY, Vector3(-tw * 0.30, th * 0.32, 0))],
 		[strap, Transform3D(Basis.IDENTITY, Vector3(tw * 0.30, th * 0.32, 0))],
+		[pack, Transform3D(Basis.IDENTITY, Vector3(0.0, th * 0.10, td * 0.58))],
+		[radio, Transform3D(Basis.IDENTITY, Vector3(tw * 0.20, th * 0.32, td * 0.72))],
+		[whip, Transform3D(Basis.IDENTITY, Vector3(tw * 0.26, th * 0.72, td * 0.72))],
 	])
 	carrier.material_override = gear_mat
 	carrier.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
@@ -481,6 +506,10 @@ func _apply_pose(now: float) -> void:
 	var aiming: bool = (not u.dead) and u.target != null
 	var phase: float = t * 7.6 + u.seed
 	var breath: float = sin(t * 1.9 + u.seed) * 1.1
+	# idle life: a slow weight shift while standing still (steadier when
+	# aiming), and a soft head drift so a soldier at rest is never frozen
+	var alive: float = (1.0 - minf(walk, 1.0)) * (1.0 - 0.55 * clampf(u.aim, 0.0, 1.0))
+	var shift: float = sin(t * 0.62 + u.seed * 2.3)
 
 	for i in ORDER.size():
 		_angles[i] = Vector3.ZERO
@@ -497,7 +526,9 @@ func _apply_pose(now: float) -> void:
 	_angles[IDX["shin_r"]] = Vector3(-lift_r, 0, 0)
 	_angles[IDX["foot_l"]] = Vector3(lift_l * 0.35 - swing * 0.18, 0, 0)
 	_angles[IDX["foot_r"]] = Vector3(lift_r * 0.35 + swing * 0.18, 0, 0)
+	# hips drop over the planted foot and sway with the standing weight shift
 	_root_off.y = -absf(sin(phase)) * 0.035 * walk
+	_root_off.x = shift * 0.018 * alive
 
 	# --- crawl: a barely-alive soldier drags itself low, one arm pulling
 	if u.crawl > 0.2:
@@ -541,8 +572,18 @@ func _apply_pose(now: float) -> void:
 
 	# --- torso and head
 	var lean: float = -5.0 if aiming else 0.0
-	_angles[IDX["torso"]] = Vector3(lean + breath * 0.5, 0, sin(phase) * 1.2 * walk)
-	_angles[IDX["head"]] = Vector3(-breath * 0.4, 0, 0)
+	# at ease the head drifts side to side as if scanning the street; walking
+	# it mostly faces ahead with a light glance; aiming it is steady
+	var look_yaw: float = sin(t * 0.41 + u.seed * 1.7) * (14.0 * alive if not aiming else 0.0)
+	if not aiming and walk > 0.25:
+		look_yaw = sin(t * 0.41 + u.seed * 1.7) * 5.0
+	# the chest twists opposite the legs, rolls against the hips and sways
+	# with the standing weight shift, so the upper body is never frozen
+	_angles[IDX["torso"]] = Vector3(
+		lean + breath * 0.5,
+		sin(phase) * 4.0 * walk + look_yaw * 0.25,
+		-sin(phase) * 1.8 * walk + shift * 1.5 * alive + breath * 0.25)
+	_angles[IDX["head"]] = Vector3(-breath * 0.4 - shift * 0.6 * alive, look_yaw, -shift * 0.4 * alive)
 	_root_off.y += breath * 0.0016
 
 	# --- arms
@@ -553,8 +594,10 @@ func _apply_pose(now: float) -> void:
 	if u.muzzle_t > 0.0:
 		kick = clampf(u.muzzle_t / 0.055, 0.0, 1.4)
 	if aiming:
-		_angles[IDX["torso"]] += Vector3(0, u.aim * -7.0, 0)
-		_angles[IDX["head"]] += Vector3(0, u.aim * -10.0, sin(t * 1.4 + u.seed) * 0.24)
+		# breathing shows in the shoulders as a slow, small sway of the aim
+		var aim_sway: float = sin(t * 0.95 + u.seed * 1.3) * u.aim
+		_angles[IDX["torso"]] += Vector3(-1.2 * u.aim, u.aim * -7.0, aim_sway * 0.7)
+		_angles[IDX["head"]] += Vector3(-0.6 * u.aim, u.aim * -10.0, sin(t * 1.4 + u.seed) * 0.24 + aim_sway * 0.3)
 		_root_off.y -= 0.025
 
 	# --- reload: the right hand leaves the grip for the magazine while the left
@@ -567,10 +610,11 @@ func _apply_pose(now: float) -> void:
 		_angles[IDX["head"]] += Vector3(14.0 * dip, 6.0 * dip, 0)
 		_root_off.y -= 0.03 * dip
 
-	# --- hit flinch
+	# --- hit flinch (snaps hard on the hit, eases out over a third of a second)
 	var since_hit: float = now - u.hit_t
-	if since_hit < 0.28:
-		var k: float = (1.0 - since_hit / 0.28)
+	if since_hit < 0.34:
+		var hk: float = clampf(1.0 - since_hit / 0.34, 0.0, 1.0)
+		var k: float = hk * sqrt(hk)
 		var local: Vector3 = Basis(Vector3.UP, -u.yaw) * u.hit_dir
 		_angles[IDX["torso"]] += Vector3(local.z * 9.0 * k, 0, -local.x * 7.0 * k)
 		_angles[IDX["head"]] += Vector3(local.z * 12.0 * k, 0, -local.x * 9.0 * k)
@@ -589,11 +633,22 @@ func _apply_pose(now: float) -> void:
 				_angles[IDX["thigh_l"]] += Vector3(26.0 * k, 0, 0)
 				_angles[IDX["shin_l"]] += Vector3(-34.0 * k, 0, 0)
 				_root_off.y -= 0.13 * k
+			_:
+				# torso: the chest caves over the round and the stance dips
+				_angles[IDX["torso"]] += Vector3(local.z * 8.0 * k, 0, -local.x * 5.0 * k)
+				_angles[IDX["thigh_l"]] += Vector3(14.0 * k, 0, 0)
+				_angles[IDX["thigh_r"]] += Vector3(8.0 * k, 0, 0)
+				_angles[IDX["shin_l"]] += Vector3(-18.0 * k, 0, 0)
+				_angles[IDX["shin_r"]] += Vector3(-10.0 * k, 0, 0)
+				_root_off.y -= 0.06 * k
 
-	# --- death collapse
+	# --- death collapse: the knees give first, then the body tips over,
+	# drops onto the floor and the limbs go loose
 	if u.dead:
-		var k: float = clampf(u.death_t / 0.72, 0.0, 1.0)
+		var k: float = clampf(u.death_t / 0.76, 0.0, 1.0)
 		var ease = k * k * (3.0 - 2.0 * k)
+		var drop: float = 1.0 - pow(1.0 - k, 2.2)
+		var buckle: float = sin(clampf(k / 0.45, 0.0, 1.0) * PI)
 		var local_fall: Vector3 = Basis(Vector3.UP, -u.yaw) * u.fall_dir
 		local_fall.y = 0.0
 		if local_fall.length() < 0.01:
@@ -603,12 +658,12 @@ func _apply_pose(now: float) -> void:
 		var tip: float = deg_to_rad(86.0) * ease
 		_root_q = Quaternion(axis, tip)
 		# hips settle to the floor
-		_root_off.y = -0.86 * ease
+		_root_off.y = -0.86 * drop
 		# limbs go loose
-		_angles[IDX["thigh_l"]] = Vector3(swing * 0.2 + 16.0 * ease, 0, 8.0 * ease)
-		_angles[IDX["thigh_r"]] = Vector3(-swing * 0.2 + 8.0 * ease, 0, -10.0 * ease)
-		_angles[IDX["shin_l"]] = Vector3(-26.0 * ease, 0, 0)
-		_angles[IDX["shin_r"]] = Vector3(-14.0 * ease, 0, 0)
+		_angles[IDX["thigh_l"]] = Vector3(swing * 0.2 + 16.0 * ease + 10.0 * buckle, 0, 8.0 * ease)
+		_angles[IDX["thigh_r"]] = Vector3(-swing * 0.2 + 8.0 * ease + 6.0 * buckle, 0, -10.0 * ease)
+		_angles[IDX["shin_l"]] = Vector3(-26.0 * ease - 16.0 * buckle, 0, 0)
+		_angles[IDX["shin_r"]] = Vector3(-14.0 * ease - 10.0 * buckle, 0, 0)
 		_angles[IDX["upperarm_l"]] = Vector3(40.0 * ease, 0, 34.0 * ease)
 		_angles[IDX["upperarm_r"]] = Vector3(28.0 * ease, 0, -30.0 * ease)
 		_angles[IDX["forearm_l"]] = Vector3(30.0 * ease, 0, 0)
@@ -633,11 +688,21 @@ func _apply_pose(now: float) -> void:
 ## the crouch, the flinch and the recoil of the body it is pressed against.
 func _hold_weapon(aiming: bool, kick: float) -> void:
 	var u = unit
+	var t: float = u.anim_t
+	var phase: float = t * 7.6 + u.seed
 	var w: float = 1.0 if aiming else 0.0
 	var pos: Vector3 = RIFLE_LOW_POS.lerp(RIFLE_AIM_POS, w)
 	var rot_e: Vector3 = RIFLE_LOW_ROT.lerp(RIFLE_AIM_ROT, w)
-	pos.z += 0.018 * kick
-	rot_e.x += 2.6 * kick
+	# low carry: the rifle bobs with each step and sways with the breath;
+	# shouldered: a small slow drift that steadies as the sight comes up
+	var low_w: float = 1.0 - w
+	pos.y += (sin(t * 1.9 + u.seed) * 0.005 + sin(phase * 2.0 + 0.6) * 0.009 * u.walk) * low_w
+	pos.x += sin(t * 0.9 + u.seed * 1.4) * 0.004 * w
+	rot_e.x += sin(phase * 2.0 + 0.6) * 1.6 * u.walk * low_w
+	rot_e.z += sin(t * 0.9 + u.seed * 1.4) * 0.8 * w
+	# recoil: a quick hard kick that recovers as muzzle_t decays
+	pos.z += 0.024 * kick
+	rot_e.x += 3.4 * kick
 	var b := Basis.from_euler(Vector3(deg_to_rad(rot_e.x), deg_to_rad(rot_e.y), deg_to_rad(rot_e.z)))
 	# the chest's frame maps centred part space, so a rest-space point P sits at
 	# chest_origin + chest_basis * (P - chest_rest)

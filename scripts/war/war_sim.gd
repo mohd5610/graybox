@@ -34,10 +34,8 @@ const STEP_UP = 0.42
 const NAV_CELL = 1.0
 const NAV_MIN = -21.5
 const NAV_N = 43
-const NEIGH_X = [0, 1, -1, 0, 0]
-const NEIGH_Z = [0, 0, 0, 1, -1]
-const NEIGH9_X = [0, 1, -1, 0, 0, 1, 1, -1, -1]
-const NEIGH9_Z = [0, 0, 0, 1, -1, 1, -1, 1, -1]
+const NEIGH_X = [0, 1, -1, 0, 0, 1, 1, -1, -1]
+const NEIGH_Z = [0, 0, 0, 1, -1, 1, -1, 1, -1]
 
 class Unit:
 	var id = 0
@@ -325,7 +323,7 @@ func _ensure_terrain() -> void:
 
 ## Highest walkable surface at x,z, ignoring whether anyone could climb there.
 func support_h(x: float, z: float) -> float:
-	if _wb_n == 0 or x < _wb_min.x or x > _wb_max.x or z < _wb_min.z or z > _wb_max.z:
+	if (_wb_n == 0 and _sl_n == 0) or x < _wb_min.x or x > _wb_max.x or z < _wb_min.z or z > _wb_max.z:
 		return 0.0
 	var h := 0.0
 	var i := 0
@@ -354,7 +352,7 @@ func support_h(x: float, z: float) -> float:
 ## The ground a soldier at foot height `foot` is standing on: the highest
 ## walkable surface it could have stepped up onto.
 func ground_h(x: float, z: float, foot: float = 0.0) -> float:
-	if _wb_n == 0 or x < _wb_min.x or x > _wb_max.x or z < _wb_min.z or z > _wb_max.z:
+	if (_wb_n == 0 and _sl_n == 0) or x < _wb_min.x or x > _wb_max.x or z < _wb_min.z or z > _wb_max.z:
 		return 0.0
 	var reach: float = foot + STEP_UP + 0.02
 	var h := 0.0
@@ -767,9 +765,9 @@ func _steer(u, dir: Vector3, dt: float) -> Vector3:
 	var uz: float = u.pos.z
 	var cell_x: int = floori(ux * INV_CELL)
 	var cell_z: int = floori(uz * INV_CELL)
-	# One metre cells: a soldier can only overlap someone in its own cell or the
-	# four cells directly beside it, so five lookups cover every possible pair.
-	for n in 5:
+	# One metre cells: a soldier can only overlap someone in its own cell or one
+	# of the eight around it (diagonal neighbours can meet at a corner).
+	for n in 9:
 		var bucket = _grid.get(Vector2i(cell_x + NEIGH_X[n], cell_z + NEIGH_Z[n]))
 		if bucket == null:
 			continue
@@ -1091,7 +1089,7 @@ func _suppress_near(at: Vector3, radius: float, amount: float, except_id := 0) -
 	var cz: int = floori(at.z * INV_CELL)
 	var r2: float = radius * radius
 	for n in 9:
-		var cell := Vector2i(cx + NEIGH9_X[n], cz + NEIGH9_Z[n])
+		var cell := Vector2i(cx + NEIGH_X[n], cz + NEIGH_Z[n])
 		var bucket = _grid.get(cell)
 		if bucket == null:
 			continue
@@ -1492,11 +1490,15 @@ func unit_at_point(p: Vector3, max_dist = 1.1):
 	return best
 
 func set_order(unit, order: String) -> void:
+	if unit == null:
+		return
 	if order in ["attack", "defend", "flank"]:
 		unit.order = order
 		unit.move_order = null
 
 func remove_unit(u) -> void:
+	if u == null:
+		return
 	u.dead = true
 	u.corpse_slot = -2
 	units.erase(u)
@@ -1508,10 +1510,24 @@ func clear() -> void:
 	units.clear()
 	_unit_by_id.clear()
 	_corpses.clear()
+	# Grenades belong to the battle they were thrown in. A live fuse left in
+	# the list would keep ticking after a clear() and explode into the empty
+	# (or restarted) simulation, so they are all retired here.
+	for g in grenades_live:
+		g.alive = false
+	grenades_live.clear()
 	casualties = {"blue": 0, "red": 0}
 	score = {"blue": 0, "red": 0}
 	sim_time = 0.0
 	running = false
+	# The spatial grid is rebuilt every step, but it still holds references to
+	# the units that just left, so drop those now instead of waiting for a step.
+	for cell in _grid_cells:
+		var bucket = _grid.get(cell)
+		if bucket != null:
+			bucket.clear()
+	_grid.clear()
+	_grid_cells.clear()
 	for b in bullets:
 		b.alive = false
 	_free_bullets.clear()

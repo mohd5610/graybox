@@ -18,7 +18,7 @@ extends Node3D
 ## Every expected result is printed as PASS or FAIL so this can be read at a
 ## glance, and the sampled shares are printed so the numbers are on the record.
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const SAMPLES := 400
 const MAX_SPEED := 120.0

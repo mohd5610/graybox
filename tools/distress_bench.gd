@@ -13,7 +13,7 @@ extends Node3D
 ## The shout is the only thing that raises alarm in this scene: nobody can see
 ## a shooter (there is none) and no other body event is reported.
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const NEAR := 4.0
 const FAR := 25.0

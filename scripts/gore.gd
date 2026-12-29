@@ -16,18 +16,26 @@ extends Node3D
 ##   5     smear (along +u)
 ##   6     shoe print (toe toward +u)
 ##   7     wall run (blob on top, streaks down)
-## Each splat stores (cell, wetness, age-seed) in its custom data; the shader
-## darkens and dulls blood as it dries. Pools grow while a body keeps
+## Each splat stores (cell, wetness) in its custom data. Blood stays fresh and
+## stays in the world until the player cleans it (clear_all): the splat buffer
+## grows instead of overwriting old marks. Pools grow while a body keeps
 ## bleeding into them.
+##
+## Per-body blood (DummyPersonGore) lives in scripts/dummy/person_gore.gd:
+## blood painted into the skin vertex colours, pooled bleeds, smears, footprints
+## and arterial spurts. The person owns one as `gfx`.
 
-const MAX_DROPS := 700
-const MAX_SPLATS := 6000
-const MAX_GIBS := 48
+const MAX_DROPS := 1400
+const MAX_SPLATS := 9000          # initial splat buffer; it doubles as blood piles up
 const GRAV := Vector3(0.0, -9.81, 0.0)
-const DRY_TIME := 75.0            # s until blood looks dry
 const CELL_N := Vector2(4.0, 2.0)
+# per gore tier (0 LOW .. 3 ULTRA): spray drop count, drop size, gib count, mist
+const SPRAY_MULT := [0.5, 1.0, 1.7, 2.4]
+const DROP_SIZE := [0.85, 1.0, 1.18, 1.42]
+const GIB_MULT := [0.0, 1.0, 1.45, 2.1]
+const MIST_MULT := [0.0, 0.75, 1.0, 1.45]
 
-var level := 2                    # 0 low, 1 normal, 2 extreme (more drops, bigger)
+var level := 2                    # 0 low, 1 normal, 2 extreme, 3 ultra
 
 # droplets: parallel arrays
 var _dp := PackedVector3Array()
@@ -40,17 +48,19 @@ var _drop_mi: MultiMeshInstance3D
 
 var _splat_mm: MultiMesh
 var _splat_mi: MultiMeshInstance3D
-var _splat_next := 0
+var _splat_mat: ShaderMaterial
+var _splat_cap := 0
 var _splat_used := 0
 var _splat_birth := PackedFloat32Array()
 var _splat_cell := PackedInt32Array()
 var _splat_xf: Array = []          # base transforms (for growth)
+var _splat_wet := PackedFloat32Array()
+var _splat_alpha := PackedFloat32Array()
 var _growing: Dictionary = {}      # idx -> {from, to, t, dur, base: Transform3D, kind}
 var _pools: Array = []             # [{pos, r, birth, idx}] for blood_at / footprints
 var _pool_handles: Dictionary = {} # handle -> splat idx
 var _next_handle := 1
 var _time := 0.0
-var _dry_t := 0.0
 var _q: PhysicsRayQueryParameters3D
 var _gibs: Array = []
 var _gib_mats: Array = []
@@ -59,11 +69,25 @@ var _mist_mesh: QuadMesh
 var _rng := RandomNumberGenerator.new()
 var atlas: ImageTexture
 var cell_materials: Array = []     # StandardMaterial3D per atlas cell (body / misc use)
-var player: Node3D                 # set by main: blood near its camera -> screen blood
 var drops_hit_people := 0          # stats (tests)
 var splats_made := 0
 
 signal screen_blood(amount: float, center: Vector2)
+
+func set_paused(on: bool) -> void:
+	process_mode = Node.PROCESS_MODE_DISABLED if on else Node.PROCESS_MODE_ALWAYS
+
+## Free a one-shot effect node once the service is running again: the cleanup
+## timer pauses with the tree, and a service-only pause (War pause) is retried
+## instead of dropping the effect mid-pause.
+func _free_when_running(node: Node) -> void:
+	if not is_instance_valid(node):
+		return
+	if process_mode == Node.PROCESS_MODE_DISABLED or (is_inside_tree() and get_tree().paused):
+		if is_inside_tree():
+			get_tree().create_timer(0.2, false).timeout.connect(_free_when_running.bind(node))
+		return
+	node.queue_free()
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -128,10 +152,10 @@ func _build_splats() -> void:
 	qm.size = Vector2(1, 1)
 	var sh := Shader.new()
 	sh.code = SPLAT_SHADER
-	var mat := ShaderMaterial.new()
-	mat.shader = sh
-	mat.set_shader_parameter("atlas", atlas)
-	qm.material = mat
+	_splat_mat = ShaderMaterial.new()
+	_splat_mat.shader = sh
+	_splat_mat.set_shader_parameter("atlas", atlas)
+	qm.material = _splat_mat
 	_splat_mm = MultiMesh.new()
 	_splat_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_splat_mm.use_custom_data = true
@@ -144,9 +168,39 @@ func _build_splats() -> void:
 	_splat_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_splat_mi.extra_cull_margin = 16384.0
 	add_child(_splat_mi)
+	_splat_cap = MAX_SPLATS
 	_splat_birth.resize(MAX_SPLATS)
 	_splat_cell.resize(MAX_SPLATS)
 	_splat_xf.resize(MAX_SPLATS)
+	_splat_wet.resize(MAX_SPLATS)
+	_splat_alpha.resize(MAX_SPLATS)
+
+## Double the splat buffer so old blood is never overwritten: it stays until
+## the player cleans it.
+func _grow_splats() -> void:
+	var new_cap := _splat_cap * 2
+	var qm := QuadMesh.new()
+	qm.size = Vector2(1, 1)
+	qm.material = _splat_mat
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	mm.use_colors = true
+	mm.mesh = qm
+	mm.instance_count = new_cap
+	for i in _splat_used:
+		mm.set_instance_transform(i, _splat_xf[i])
+		mm.set_instance_color(i, Color(1, 1, 1, _splat_alpha[i]))
+		mm.set_instance_custom_data(i, Color(float(_splat_cell[i]), _splat_wet[i], 0.0, 0.0))
+	mm.visible_instance_count = _splat_used
+	_splat_mm = mm
+	_splat_mi.multimesh = mm
+	_splat_cap = new_cap
+	_splat_birth.resize(new_cap)
+	_splat_cell.resize(new_cap)
+	_splat_xf.resize(new_cap)
+	_splat_wet.resize(new_cap)
+	_splat_alpha.resize(new_cap)
 
 const SPLAT_SHADER := """
 shader_type spatial;
@@ -300,16 +354,31 @@ func _soft_dot() -> ImageTexture:
 
 func _build_gib_res() -> void:
 	var meat := StandardMaterial3D.new()
-	meat.albedo_color = Color(0.32, 0.03, 0.035)
-	meat.roughness = 0.28
-	meat.metallic_specular = 0.6
+	meat.albedo_color = Color(0.34, 0.03, 0.035)
+	meat.roughness = 0.26
+	meat.metallic_specular = 0.65
 	var dark := StandardMaterial3D.new()
 	dark.albedo_color = Color(0.16, 0.012, 0.016)
 	dark.roughness = 0.35
 	var bone := StandardMaterial3D.new()
-	bone.albedo_color = Color(0.86, 0.8, 0.7)
-	bone.roughness = 0.6
-	_gib_mats = [meat, dark, bone]
+	bone.albedo_color = Color(0.87, 0.81, 0.71)
+	bone.roughness = 0.58
+	var brain := StandardMaterial3D.new()
+	brain.albedo_color = Color(0.62, 0.42, 0.4)
+	brain.roughness = 0.34
+	brain.metallic_specular = 0.55
+	var organ := StandardMaterial3D.new()
+	organ.albedo_color = Color(0.2, 0.02, 0.035)
+	organ.roughness = 0.14
+	organ.metallic_specular = 0.9
+	var fat := StandardMaterial3D.new()
+	fat.albedo_color = Color(0.8, 0.66, 0.44)
+	fat.roughness = 0.42
+	var gut := StandardMaterial3D.new()
+	gut.albedo_color = Color(0.46, 0.2, 0.16)
+	gut.roughness = 0.28
+	gut.metallic_specular = 0.6
+	_gib_mats = [meat, dark, bone, brain, organ, fat, gut]
 	var s1 := SphereMesh.new()
 	s1.radius = 0.5
 	s1.height = 0.8
@@ -319,7 +388,22 @@ func _build_gib_res() -> void:
 	b1.size = Vector3(1.0, 0.6, 0.8)
 	var p1 := PrismMesh.new()
 	p1.size = Vector3(0.9, 0.6, 0.5)
-	_gib_meshes = [s1, b1, p1]
+	var br1 := SphereMesh.new()
+	br1.radius = 0.5
+	br1.height = 0.86
+	br1.radial_segments = 8
+	br1.rings = 4
+	var t1 := TorusMesh.new()
+	t1.inner_radius = 0.22
+	t1.outer_radius = 0.5
+	t1.rings = 8
+	t1.ring_segments = 6
+	var c1 := CapsuleMesh.new()
+	c1.radius = 0.26
+	c1.height = 1.0
+	c1.radial_segments = 6
+	c1.rings = 3
+	_gib_meshes = [s1, b1, p1, br1, t1, c1]
 
 # ================================================================ droplets
 
@@ -330,9 +414,11 @@ func spray(pos: Vector3, dir: Vector3, amount: int, speed := 1.0, spread_deg := 
 	if not is_inside_tree():
 		return
 	var d := dir.normalized() if dir.length() > 0.01 else Vector3.UP
-	var mult: float = [0.55, 1.0, 1.6][clampi(level, 0, 2)]
+	var lv := clampi(level, 0, 3)
+	var mult: float = SPRAY_MULT[lv]
 	var n := int(ceil(float(amount) * mult))
 	var sp := deg_to_rad(spread_deg)
+	var dsz: float = DROP_SIZE[lv]
 	var tb := _tangent_basis(d)
 	for i in n:
 		if _dp.size() >= MAX_DROPS:
@@ -345,7 +431,7 @@ func spray(pos: Vector3, dir: Vector3, amount: int, speed := 1.0, spread_deg := 
 		var s := _rng.randf_range(1.6, 6.4) * speed
 		_dp.append(pos + v * 0.01)
 		_dv.append(v * s)
-		_ds.append(_rng.randf_range(0.0035, 0.011) * size * (1.0 + 0.25 * float(level == 2)))
+		_ds.append(_rng.randf_range(0.0035, 0.011) * size * dsz)
 		_dl.append(2.6)
 		_dsrc.append(src)
 
@@ -358,11 +444,12 @@ func spurt(pos: Vector3, dir: Vector3, strength: float, src: Node = null) -> voi
 func mist(pos: Vector3, dir: Vector3, amount := 14, size := 1.0) -> void:
 	if not is_inside_tree() or level == 0:
 		return
+	var lv := clampi(level, 0, 3)
 	var p := CPUParticles3D.new()
 	p.one_shot = true
 	p.emitting = false
-	p.amount = clampi(amount, 2, 40)
-	p.lifetime = 0.7
+	p.amount = clampi(int(round(float(amount) * float(MIST_MULT[lv]))), 2, 72)
+	p.lifetime = 0.7 + 0.06 * float(lv)
 	p.explosiveness = 0.95
 	p.direction = dir.normalized() if dir.length() > 0.01 else Vector3.UP
 	p.spread = 40.0
@@ -371,8 +458,8 @@ func mist(pos: Vector3, dir: Vector3, amount := 14, size := 1.0) -> void:
 	p.damping_min = 4.0
 	p.damping_max = 7.0
 	p.gravity = Vector3(0, -0.6, 0)
-	p.scale_amount_min = 0.6 * size
-	p.scale_amount_max = 1.8 * size
+	p.scale_amount_min = 0.6 * size * (1.0 + 0.08 * float(lv))
+	p.scale_amount_max = 1.8 * size * (1.0 + 0.1 * float(lv))
 	var g := Gradient.new()
 	g.set_color(0, Color(1, 1, 1, 0.9))
 	g.set_color(1, Color(1, 1, 1, 0.0))
@@ -382,7 +469,7 @@ func mist(pos: Vector3, dir: Vector3, amount := 14, size := 1.0) -> void:
 	add_child(p)
 	p.global_position = pos
 	p.emitting = true
-	get_tree().create_timer(1.2).timeout.connect(p.queue_free)
+	get_tree().create_timer(1.2, false).timeout.connect(_free_when_running.bind(p))
 
 func _kill_drop(i: int) -> void:
 	var last := _dp.size() - 1
@@ -401,10 +488,6 @@ func _physics_process(delta: float) -> void:
 	_time += delta
 	_step_drops(delta)
 	_step_growth(delta)
-	_dry_t -= delta
-	if _dry_t <= 0.0:
-		_dry_t = 0.5
-		_update_dry()
 	_step_gibs(delta)
 
 func _step_drops(dt: float) -> void:
@@ -484,9 +567,10 @@ func _land(hit: Dictionary, v: Vector3, r: float) -> void:
 	var glance := tan.length() / maxf(sp, 0.01)
 	var sz := clampf(r * (5.0 + sp * 1.1), 0.02, 0.16)
 	var vertical := absf(nrm.y) < 0.5
-	if vertical and r > 0.0085 and _rng.randf() < 0.22:
+	var lv := clampi(level, 0, 3)
+	if vertical and r > 0.0085 and _rng.randf() < 0.22 + 0.04 * float(lv):
 		# a thick drop on a wall runs down
-		add_run(pos, nrm, sz * 0.9, _rng.randf_range(0.12, 0.42) * (1.0 + float(level == 2)))
+		add_run(pos, nrm, sz * 0.9, _rng.randf_range(0.12, 0.42) * (1.0 + 0.45 * float(lv)))
 	elif glance > 0.55 and sp > 1.5:
 		var len := sz * (1.0 + glance * 2.2)
 		add_splat(pos, nrm, 2, Vector2(len, sz * 0.75), tan.normalized())
@@ -494,40 +578,49 @@ func _land(hit: Dictionary, v: Vector3, r: float) -> void:
 		add_splat(pos, nrm, 3 if _rng.randf() < 0.3 else _rng.randi_range(0, 1), Vector2(sz, sz) * 1.3, Vector3.ZERO)
 	else:
 		add_splat(pos, nrm, _rng.randi_range(0, 1), Vector2(sz, sz), Vector3.ZERO)
+		# heavier drops kick a few satellite spatters out around the main mark
+		if sz > 0.045 and _rng.randf() < 0.35 + 0.08 * float(lv):
+			var tb := _tangent_basis(nrm)
+			var extra := 1 + (1 if sz > 0.08 else 0)
+			for _k in extra:
+				var a := _rng.randf() * TAU
+				var off := (tb.x * cos(a) + tb.y * sin(a)) * _rng.randf_range(0.04, 0.12) * (0.8 + 0.4 * sz / 0.16)
+				var ss := sz * _rng.randf_range(0.3, 0.55)
+				add_splat(pos + off, nrm, 3 if _rng.randf() < 0.35 else _rng.randi_range(0, 1), Vector2(ss, ss), Vector3.ZERO)
 
 # ================================================================ splats
 
 ## Place a splat. `along` (optional) is the direction its +u axis points to
 ## (for directional / smear / print cells). Returns its index.
 func add_splat(pos: Vector3, nrm: Vector3, cell: int, size: Vector2, along := Vector3.ZERO, alpha := 1.0, wet := 1.0) -> int:
+	if _splat_used >= _splat_cap:
+		_grow_splats()
 	var n := nrm.normalized() if nrm.length() > 0.01 else Vector3.UP
 	var x := along - n * along.dot(n)
 	if x.length() < 0.01:
 		x = _tangent_basis(n).x.rotated(n, _rng.randf() * TAU)
 	x = x.normalized()
 	var y := n.cross(x).normalized()
-	var off := 0.004 + float(_splat_next % 7) * 0.0006
+	var off := 0.004 + float(_splat_used % 7) * 0.0006
 	var xf := Transform3D(Basis(x * size.x, y * size.y, n), pos + n * off)
-	var idx := _splat_next
-	_splat_next = (_splat_next + 1) % MAX_SPLATS
-	_splat_used = mini(_splat_used + 1, MAX_SPLATS)
+	var idx := _splat_used
+	_splat_used += 1
 	_splat_mm.visible_instance_count = _splat_used
 	_growing.erase(idx)
+	var a := clampf(alpha, 0.0, 1.0)
+	var w := clampf(wet, 0.0, 1.0)
 	_splat_mm.set_instance_transform(idx, xf)
-	_splat_mm.set_instance_color(idx, Color(1, 1, 1, clampf(alpha, 0.0, 1.0)))
-	_splat_mm.set_instance_custom_data(idx, Color(float(cell), wet, 0.0, 0.0))
-	_splat_birth[idx] = _time - (1.0 - wet) * DRY_TIME
+	_splat_mm.set_instance_color(idx, Color(1, 1, 1, a))
+	_splat_mm.set_instance_custom_data(idx, Color(float(cell), w, 0.0, 0.0))
+	_splat_birth[idx] = _time
 	_splat_cell[idx] = cell
 	_splat_xf[idx] = xf
+	_splat_wet[idx] = w
+	_splat_alpha[idx] = a
 	splats_made += 1
 	# pools are remembered (footprints, stains when lying in it)
-	for k in range(_pools.size() - 1, -1, -1):
-		if int(_pools[k].idx) == idx:
-			_pools.remove_at(k)
 	if cell == 4:
 		_pools.append({"pos": pos, "r": maxf(size.x, size.y) * 0.45, "idx": idx})
-		if _pools.size() > 160:
-			_pools.pop_front()
 	return idx
 
 ## A drip run on a wall: a blob that slides down, leaving a streak.
@@ -572,6 +665,8 @@ func grow_pool(h: int, size: float, time := 1.5) -> void:
 	ph.size = size
 	# fresh blood keeps it wet
 	_splat_birth[idx] = _time
+	_splat_wet[idx] = 1.0
+	_splat_mm.set_instance_custom_data(idx, Color(float(_splat_cell[idx]), 1.0, 0.0, 0.0))
 	for k in _pools.size():
 		if int(_pools[k].idx) == idx:
 			_pools[k].r = size * 0.45
@@ -620,26 +715,17 @@ func _step_growth(dt: float) -> void:
 	for h in _pool_handles:
 		var idx2 := int(_pool_handles[h].idx)
 		if _growing.has(idx2):
-			_pool_handles[h].xf = _growing[idx2].base
+			_pool_handles[h].xf = _splat_xf[idx2]
 
-func _update_dry() -> void:
-	var n := _splat_used
-	for i in n:
-		var age := _time - _splat_birth[i]
-		if age < 0.0 or age > DRY_TIME + 2.0:
-			continue
-		var wet := clampf(1.0 - age / DRY_TIME, 0.0, 1.0)
-		_splat_mm.set_instance_custom_data(i, Color(float(_splat_cell[i]), wet, 0.0, 0.0))
-
-## How much fresh blood is on the floor at `pos` (0..1).
+## How much blood is on the floor at `pos` (0..1). Blood stays wet until
+## cleaned, so this stays high for as long as the pool exists.
 func blood_at(pos: Vector3, radius := 0.12) -> float:
 	var best := 0.0
 	for pl in _pools:
 		var p: Vector3 = pl.pos
 		var d := Vector2(p.x - pos.x, p.z - pos.z).length()
 		if d < float(pl.r) + radius and absf(p.y - pos.y) < 0.4:
-			var wet := clampf(1.0 - (_time - _splat_birth[int(pl.idx)]) / (DRY_TIME * 0.6), 0.0, 1.0)
-			best = maxf(best, wet)
+			best = maxf(best, _splat_wet[int(pl.idx)])
 	return best
 
 func footprint(pos: Vector3, fwd: Vector3, side: String, alpha: float, foot_len := 0.27) -> void:
@@ -694,7 +780,6 @@ func clear_all() -> void:
 	_dsrc.clear()
 	_drop_mm.visible_instance_count = 0
 	_splat_used = 0
-	_splat_next = 0
 	_splat_mm.visible_instance_count = 0
 	_growing.clear()
 	_pools.clear()
@@ -712,15 +797,63 @@ func splat_count() -> int:
 
 # ================================================================ gibs
 
-## Chunks of meat (and bone) thrown from `pos`. They bleed while they fly
+## Chunks of meat, bone and organs thrown from `pos`. `kind` picks the
+## anatomy: "head" (brain, skull shards), "torso"/"pelvis" (organs, gut
+## loops, ribs), "limb" (meat, bone) or "mix". They bleed while they fly
 ## and leave splats where they land and slide.
-func gibs(pos: Vector3, dir: Vector3, count: int, speed := 4.0, bone := true) -> void:
+func gibs(pos: Vector3, dir: Vector3, count: int, speed := 4.0, bone := true, kind := "mix") -> void:
 	if not is_inside_tree() or level == 0:
 		return
-	var n := count + (count / 2 if level == 2 else 0)
+	var lv := clampi(level, 0, 3)
+	var n := int(round(float(count) * float(GIB_MULT[lv])))
+	if n <= 0:
+		return
+	var size_k: float = [1.0, 1.0, 1.12, 1.25][lv]
 	for i in n:
 		var b := RigidBody3D.new()
-		var s := _rng.randf_range(0.025, 0.07)
+		var s := _rng.randf_range(0.025, 0.07) * size_k
+		var mesh_i := 0
+		var mat_i := 0
+		var extra_bleed := 0.0
+		var organ := false
+		var r := _rng.randf()
+		match kind:
+			"head":
+				if r < 0.38:
+					mesh_i = 3; mat_i = 3; s *= 1.25; extra_bleed = 0.7
+				elif r < 0.64 and bone:
+					mesh_i = _rng.randi_range(1, 2); mat_i = 2; s *= 1.05; extra_bleed = 0.3; organ = true
+				elif r < 0.8:
+					mesh_i = 0; mat_i = 5; s *= 0.8; extra_bleed = 0.3
+				else:
+					mesh_i = _rng.randi_range(0, 2); mat_i = _rng.randi_range(0, 1)
+			"torso", "pelvis":
+				if r < 0.22:
+					mesh_i = _rng.randi_range(0, 1); mat_i = 4; s *= 1.35; extra_bleed = 1.4; organ = true
+				elif r < 0.4:
+					mesh_i = 4; mat_i = 6; s *= 1.15; extra_bleed = 0.8; organ = true
+				elif r < 0.54 and bone:
+					mesh_i = _rng.randi_range(1, 2); mat_i = 2; s *= 1.05; extra_bleed = 0.2
+				elif r < 0.66:
+					mesh_i = 0; mat_i = 5; s *= 0.9
+				else:
+					mesh_i = _rng.randi_range(0, 2); mat_i = _rng.randi_range(0, 1)
+			"limb":
+				if bone and r < 0.24:
+					mesh_i = _rng.randi_range(1, 2); mat_i = 2; s *= 1.15; extra_bleed = 0.2
+				elif r < 0.36:
+					mesh_i = 0; mat_i = 5; s *= 0.8
+				else:
+					mesh_i = _rng.randi_range(0, 2); mat_i = _rng.randi_range(0, 1)
+			_:
+				if bone and r < 0.16:
+					mesh_i = _rng.randi_range(1, 2); mat_i = 2; extra_bleed = 0.2
+				elif lv >= 2 and r < 0.28:
+					mesh_i = _rng.randi_range(0, 1) if _rng.randf() < 0.5 else 0; mat_i = 4; s *= 1.2; extra_bleed = 1.0; organ = true
+				elif r < 0.36:
+					mesh_i = 0; mat_i = 5; s *= 0.85
+				else:
+					mesh_i = _rng.randi_range(0, 2); mat_i = _rng.randi_range(0, 1)
 		b.mass = s * 3.0
 		b.collision_layer = 0
 		b.collision_mask = 1
@@ -739,23 +872,29 @@ func gibs(pos: Vector3, dir: Vector3, count: int, speed := 4.0, bone := true) ->
 		cs.shape = sh
 		b.add_child(cs)
 		var mi := MeshInstance3D.new()
-		mi.mesh = _gib_meshes[_rng.randi() % _gib_meshes.size()]
-		var is_bone := bone and i % 5 == 4
-		mi.material_override = _gib_mats[2] if is_bone else _gib_mats[_rng.randi() % 2]
-		mi.scale = Vector3(s, s * _rng.randf_range(0.6, 1.2), s * _rng.randf_range(0.7, 1.3)) * (0.7 if is_bone else 1.0)
+		mi.mesh = _gib_meshes[mesh_i]
+		mi.material_override = _gib_mats[mat_i]
+		match mesh_i:
+			3:
+				mi.scale = Vector3(s * 1.2, s * 0.95, s * 1.15)
+			4:
+				mi.scale = Vector3(s * 1.5, s * 1.1, s * 1.5)
+			5:
+				mi.scale = Vector3(s * 0.9, s * 1.2, s * 0.9)
+			_:
+				mi.scale = Vector3(s, s * _rng.randf_range(0.6, 1.2), s * _rng.randf_range(0.7, 1.3)) * (0.7 if mat_i == 2 else 1.0)
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		b.add_child(mi)
+		b.set_meta("organ", organ)
+		b.set_meta("gib_size", s)
 		add_child(b)
 		b.global_position = pos + Vector3(_rng.randf_range(-0.05, 0.05), _rng.randf_range(-0.05, 0.05), _rng.randf_range(-0.05, 0.05))
 		var d := (dir.normalized() + Vector3(_rng.randf_range(-0.7, 0.7), _rng.randf_range(0.1, 0.9), _rng.randf_range(-0.7, 0.7))).normalized()
 		b.linear_velocity = d * speed * _rng.randf_range(0.5, 1.4)
 		b.angular_velocity = Vector3(_rng.randf_range(-15, 15), _rng.randf_range(-15, 15), _rng.randf_range(-15, 15))
 		b.body_entered.connect(_gib_hit.bind(b))
-		_gibs.append({"body": b, "t": 0.0, "bleed": 0.0, "last": b.global_position, "smear": 0.0})
-		while _gibs.size() > MAX_GIBS:
-			var old: Dictionary = _gibs.pop_front()
-			if is_instance_valid(old.body):
-				old.body.queue_free()
+		_gibs.append({"body": b, "t": 0.0, "bleed": 0.0, "last": b.global_position, "smear": 0.0,
+			"bleed_t": 1.5 + extra_bleed, "organ": organ})
 
 func _gib_hit(_other: Node, b: RigidBody3D) -> void:
 	if not is_instance_valid(b):
@@ -765,31 +904,41 @@ func _gib_hit(_other: Node, b: RigidBody3D) -> void:
 		var q := PhysicsRayQueryParameters3D.create(b.global_position + Vector3.UP * 0.1, b.global_position + Vector3.DOWN * 0.4, 1)
 		var hit := world.direct_space_state.intersect_ray(q)
 		if not hit.is_empty():
-			add_splat(hit.position, hit.normal, _rng.randi_range(0, 1), Vector2.ONE * _rng.randf_range(0.06, 0.14))
+			var organ := bool(b.get_meta("organ", false))
+			var gs := float(b.get_meta("gib_size", 0.05))
+			add_splat(hit.position, hit.normal, _rng.randi_range(0, 1), Vector2.ONE * _rng.randf_range(0.06, 0.14) * (1.3 if organ else 1.0))
+			if organ or _rng.randf() < 0.25 + 0.07 * float(clampi(level, 0, 3)):
+				for _k in (3 if organ else 1):
+					var a := _rng.randf() * TAU
+					var off := Vector3(cos(a), 0.0, sin(a)) * _rng.randf_range(0.04, 0.13)
+					add_splat((hit.position as Vector3) + off, hit.normal, _rng.randi_range(0, 1), Vector2.ONE * gs * _rng.randf_range(0.7, 1.3))
 
 func _step_gibs(dt: float) -> void:
 	for g in _gibs:
 		var b: RigidBody3D = g.body
 		if not is_instance_valid(b):
 			continue
+		if b.freeze:
+			continue
 		g.t = float(g.t) + dt
-		if float(g.t) < 1.4 and b.linear_velocity.length() > 1.0:
+		var organ := bool(g.get("organ", false))
+		if float(g.t) < float(g.get("bleed_t", 1.4)) and b.linear_velocity.length() > 0.6:
 			g.bleed = float(g.bleed) - dt
 			if float(g.bleed) <= 0.0:
-				g.bleed = 0.05
-				spray(b.global_position, -b.linear_velocity, 1, 0.2, 30.0, 0.8)
+				g.bleed = 0.04 if organ else 0.06
+				spray(b.global_position, -b.linear_velocity, 2 if organ else 1, 0.2, 35.0, 0.85)
 		# sliding over the floor smears
 		var p := b.global_position
 		var moved := p.distance_to(g.last)
 		g.smear = float(g.smear) + moved
 		g.last = p
-		if float(g.smear) > 0.08 and float(g.t) < 6.0 and b.linear_velocity.length() > 0.3 and b.linear_velocity.length() < 4.0:
+		if float(g.smear) > 0.065 and float(g.t) < 7.0 and b.linear_velocity.length() > 0.3 and b.linear_velocity.length() < 4.0:
 			g.smear = 0.0
 			var fy := _floor_y(p)
 			if not is_nan(fy) and p.y - fy < 0.07:
 				var v := b.linear_velocity
-				smear(p, Vector3(v.x, 0.0, v.z), 0.04, 0.1, 0.7)
-		if float(g.t) > 8.0 and b.sleeping == false and b.linear_velocity.length() < 0.05:
+				smear(p, Vector3(v.x, 0.0, v.z), 0.04, 0.1, 0.75)
+		if float(g.t) > 9.0 and b.sleeping == false and b.linear_velocity.length() < 0.05:
 			b.freeze = true
 
 # ================================================================ helpers

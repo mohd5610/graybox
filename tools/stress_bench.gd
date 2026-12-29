@@ -13,7 +13,7 @@ extends Node3D
 ## regression in per-body cost or a stability break shows up as a change in
 ## them, rather than failing the build on a machine-speed threshold.
 
-const PERSON := preload("res://scripts/person.gd")
+const PERSON := preload("res://scripts/dummy/dummy.gd")
 
 const COUNTS := [8, 16, 24, 32]
 const WARM := 180         # frames to let the crowd land and settle
