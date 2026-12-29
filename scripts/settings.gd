@@ -206,7 +206,7 @@ func _register_input_actions() -> void:
 	_register_key_action("jump", [KEY_SPACE])
 	_register_key_action("sprint", [KEY_SHIFT])
 	_register_key_action("reload", [KEY_R])
-	_register_key_action("fly", [KEY_V])
+	_register_key_action("fly", [KEY_N])
 	_register_key_action("fly_down", [KEY_CTRL])
 	_register_key_action("crouch", [KEY_CTRL])
 	_register_mouse_action("fire", MOUSE_BUTTON_LEFT)
@@ -222,7 +222,8 @@ func _register_input_actions() -> void:
 	_register_key_action("toggle_ai", [KEY_T])
 	_register_key_action("xray", [KEY_H])
 	_register_key_action("revive", [KEY_F])
-	_register_key_action("toggle_view", [KEY_F5])
+	# V is the quick third-person toggle; F5 stays as an alias.
+	_register_key_action("toggle_view", [KEY_V, KEY_F5])
 	# Third-person controller (addons/JehenoThirdPersonController) actions.
 	# Kept as their own play_char_* set so the addon's input checker accepts
 	# them and so keys like G/B/T/V/CTRL stay free for GRAYBOX's own sandbox

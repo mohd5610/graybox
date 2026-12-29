@@ -105,20 +105,34 @@ func _run() -> void:
 	main.resume_game()
 	await get_tree().process_frame
 
-	# F5 quick toggle through the input pipeline.
+	# V quick toggle through the input pipeline (primary key).
 	var ev := InputEventKey.new()
-	ev.keycode = KEY_F5
-	ev.physical_keycode = KEY_F5
+	ev.keycode = KEY_V
+	ev.physical_keycode = KEY_V
 	ev.pressed = true
 	Input.parse_input_event(ev)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(not main.third_person, "F5 toggles third person -> first person")
+	_check(not main.third_person, "V toggles third person -> first person")
+	_check(is_instance_valid(main.player) and not main.player.flying, "V does not toggle fly mode in first person")
 	Input.parse_input_event(ev)
 	await get_tree().process_frame
 	await get_tree().process_frame
-	_check(main.third_person, "F5 toggles first person -> third person")
+	_check(main.third_person, "V toggles first person -> third person")
 	_check(is_instance_valid(main.player) and main.player.camera.current, "third-person camera becomes current again")
+	# F5 remains as an alias.
+	var ev5 := InputEventKey.new()
+	ev5.keycode = KEY_F5
+	ev5.physical_keycode = KEY_F5
+	ev5.pressed = true
+	Input.parse_input_event(ev5)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(not main.third_person, "F5 still toggles third person -> first person")
+	Input.parse_input_event(ev5)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(main.third_person, "F5 still toggles first person -> third person")
 
 	# Switching to War must not use the third-person sandbox player.
 	main.return_to_menu()

@@ -37,7 +37,7 @@ var _env_node: WorldEnvironment
 var _env: Environment
 var _sun: DirectionalLight3D
 var current_mode := "menu"
-var third_person := false       # sandbox camera/controller: F5 or pause-menu button
+var third_person := false       # sandbox camera/controller: V / F5 or pause-menu button
 var people: Array = []
 var spawned_total := 0
 var downed := 0

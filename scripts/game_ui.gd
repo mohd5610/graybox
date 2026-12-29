@@ -936,7 +936,7 @@ class Hud extends Control:
 			var rows := [
 				[["WASD", "move"], ["SHIFT", "sprint"], ["CTRL", "crouch"], ["SPACE", "jump"], ["LMB", "fire"], ["RMB", "aim"], ["R", "reload"]],
 				[["1 2 3", "weapons"], ["G", "spawn"], ["X", "clear people"], ["C", "clean blood"], ["B", "gore level"]],
-				[["T", "AI on/off"], ["V", "fly"], ["H", "x-ray"], ["F", "revive"], ["F5", "3rd person"], ["ESC", "pause"]],
+				[["T", "AI on/off"], ["N", "fly"], ["H", "x-ray"], ["F", "revive"], ["V", "3rd person"], ["ESC", "pause"]],
 			]
 			var y := vp.y - 16.0 - 38.0 - 14.0 - rows.size() * 28.0
 			for row in rows:
