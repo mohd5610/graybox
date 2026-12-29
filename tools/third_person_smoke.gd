@@ -56,6 +56,12 @@ func _run() -> void:
 	_check(p != null and p.get_script() != null and String(p.get_script().resource_path).ends_with("player_tp.gd"), "player uses player_tp.gd (addon controller)")
 	_check(p.has_node("CameraHolder") and p.get_node("CameraHolder").has_node("SpringArm3D/Camera3D"), "addon CameraHolder / SpringArm3D / Camera3D exist")
 	_check(p.has_node("VisualRoot/GodotPlushSkin"), "addon animated character is instanced")
+	_check(not p.godot_plush_skin.visible, "addon plush visual is hidden")
+	_check(p.has_node("VisualRoot/BotModel/head") and p.has_node("VisualRoot/BotModel/torso"), "Rthro bot model replaces the plush")
+	_check(p.has_node("VisualRoot/BotModel/hand_l") and p.has_node("VisualRoot/BotModel/hand_r"), "bot body parts are built from the dummy model")
+	var bot_head := p.get_node_or_null("VisualRoot/BotModel/head") as MeshInstance3D
+	var bot_mat := bot_head.material_override as StandardMaterial3D if bot_head != null else null
+	_check(bot_mat != null and absf(bot_mat.albedo_color.r - 0.5) < 0.01 and absf(bot_mat.albedo_color.b - 0.54) < 0.01, "bot uses the dummy gray skin material")
 	_check(p.has_node("StateMachine"), "addon state machine is instanced")
 	_check(p.camera != null and p.camera.current, "third-person camera is active")
 	_check(main.game_ui.visible == false, "menu hides while third person runs")

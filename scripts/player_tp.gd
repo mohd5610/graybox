@@ -2,18 +2,20 @@ extends "res://addons/JehenoThirdPersonController/PlayerCharacter/StateMachine/p
 ## Third-person sandbox player built on the Jeh3no Third Person Controller addon.
 ##
 ## Movement, jump/run state machine, over-shoulder camera, mouse look and the
-## animated character come from the addon scene (scripts/player_tp.tscn inherits
+## state machine come from the addon scene (scripts/player_tp.tscn inherits
 ## res://addons/JehenoThirdPersonController/PlayerCharacter/player_character_scene.tscn).
-## This script adds GRAYBOX's weapons, ammo/reload, grenades and gore hits so the
-## sandbox plays the same in third person. The HUD/pause surface matches
+## The addon's plush bear is hidden and replaced with the same gray Rthro bot
+## model/skin the sandbox dummies use (scripts/tp_bot_visual.gd). This script
+## adds GRAYBOX's weapons, ammo/reload, grenades and gore hits so the sandbox
+## plays the same in third person. The HUD/pause surface matches
 ## scripts/player.gd, so main.gd can swap between both controllers live.
 
 const AIBrain := preload("res://scripts/dummy/ai.gd")
+const TpBotVisual := preload("res://scripts/tp_bot_visual.gd")
 signal hit_person
 
 const AKM_SCENE := preload("res://assets/akm/akm.fbx")
-## Full-size in third person: the plush is ~1.6 m wide, so the first-person
-## viewmodel scale (0.72) reads as a toy pistol at camera distance.
+## Full-size in third person (the first-person viewmodel uses 0.72).
 const AKM_SCALE := 1.0
 
 const FIRE_RATE := 0.105
@@ -37,15 +39,6 @@ const WEAPONS := ["RIFLE", "SHOTGUN", "GRENADE"]
 const AIM_FOV := 66.0
 const AIM_SPEED := 12.0
 const AIM_SPREAD_MULT := 0.55
-## Fallback hand position (the addon skeleton's right hand at idle, in player
-## root space with the model facing downrange). Used if the bone isn't found.
-const TP_GUN_BASE := Vector3(0.76, 0.88, -0.09)
-## How far ahead of / outboard of the hand the rifle sits, and a slight inward
-## yaw so the stock stays by the hand while the muzzle points ahead. The side
-## offset keeps the rifle visible past the plush's ball hand from behind.
-const TP_GUN_REACH := 0.16
-const TP_GUN_SIDE := 0.26
-const TP_GUN_YAW := 0.24
 ## Shoulder-cam offset from CameraHolder (camera pivot at player y=1).
 const TP_CAM_OFFSET := Vector3(0.8, 0.32, 0.0)
 const TP_AIM_CAM_OFFSET := Vector3(0.92, 0.46, 0.0)
@@ -92,8 +85,8 @@ var _held_grenade: Node3D
 var _live_grenades: Array = []
 var sight_offset := SIGHTS[0]
 var _tp_spring_len := TP_SPRING
-var _skeleton: Skeleton3D
-var _hand_bone := -1
+var _bot_visual: Node3D
+var _cam_face_t := 0.0
 
 
 func _ready() -> void:
@@ -128,10 +121,20 @@ func _ready() -> void:
 	# CameraHolder), so start the model facing downrange with the camera.
 	if visual_root != null and cam_holder != null:
 		visual_root.rotation.y = PI + cam_holder.rotation.y
-	# Track the plush's right hand bone so the rifle is actually carried.
-	_skeleton = godot_plush_skin.get_node_or_null("GodotPlushModel/Rig/Skeleton3D") as Skeleton3D
-	if _skeleton != null:
-		_hand_bone = _skeleton.find_bone("DEF-hand.R")
+	# Replace the addon's plush bear with the same gray Rthro bot the sandbox
+	# dummies use. Keep the GodotPlushSkin node alive but hidden: the addon
+	# state scripts call set_state()/squash_and_strech() on it every frame.
+	if godot_plush_skin != null:
+		godot_plush_skin.visible = false
+		var pb := godot_plush_skin.get_node_or_null("GodotPlushModel/Rig/Skeleton3D/PhysicalBoneSimulator3D")
+		if pb is PhysicalBoneSimulator3D:
+			(pb as PhysicalBoneSimulator3D).active = false
+	if visual_root != null:
+		_bot_visual = TpBotVisual.new()
+		_bot_visual.name = "BotModel"
+		visual_root.add_child(_bot_visual)
+		# Rthro faces -Z; the addon model convention faces +Z inside VisualRoot.
+		_bot_visual.rotation.y = PI
 	base_fov = float(Settings.get_value("fov"))
 	if camera != null:
 		camera.fov = base_fov
@@ -142,12 +145,13 @@ func _ready() -> void:
 	_build_grenade_model()
 	weapon = -1
 	select_weapon(0)
+	_update_bot(0.0)
 
 
 func _build_gun() -> void:
 	gun_root = Node3D.new()
 	gun_root.name = "GunRoot"
-	gun_root.position = TP_GUN_BASE
+	gun_root.position = Vector3(0.12, 1.35, -0.3)
 	add_child(gun_root)
 
 	var akm: Node3D = AKM_SCENE.instantiate()
@@ -363,8 +367,45 @@ func add_shake(amount: float) -> void:
 	shake = clampf(shake + amount, 0.0, 1.0)
 
 
+## The addon turns the model toward the camera while aiming and toward the
+## move direction otherwise. Also turn toward the camera briefly after firing
+## or throwing so hip-fire never points away from the crosshair.
+func modify_model_orientation(delta: float) -> void:
+	if cam_holder != null and not cam_holder.cam_aimed and _cam_face_t > 0.0 and visual_root != null:
+		var target: float = cam_holder.cam.global_rotation.y + PI
+		visual_root.rotation.y = rotate_toward(visual_root.rotation.y, target, model_rot_speed * 1.6 * delta)
+		return
+	super.modify_model_orientation(delta)
+
+
+## Drive the Rthro bot visual from the controller/camera state and place the
+## weapon prop in its hands.
+func _update_bot(delta: float) -> void:
+	if _bot_visual == null:
+		return
+	_bot_visual.speed = Vector2(velocity.x, velocity.z).length()
+	_bot_visual.on_floor = is_on_floor()
+	_bot_visual.vel_y = velocity.y
+	_bot_visual.run_state = state_machine != null and String(state_machine.curr_state_name) == "RunState"
+	_bot_visual.aiming = cam_holder != null and cam_holder.cam_aimed
+	_bot_visual.aim_pitch = cam_holder.rotation.x if cam_holder != null else 0.0
+	_bot_visual.reloading = reloading
+	if reloading:
+		var total: float = RELOAD_TIME if weapon == 0 else SG_RELOAD
+		_bot_visual.reload_frac = clampf(1.0 - reload_t / total, 0.0, 1.0)
+	else:
+		_bot_visual.reload_frac = 0.0
+	_bot_visual.weapon = weapon
+	_bot_visual.kick = kick
+	_bot_visual.switch_w = clampf(_switch_t / 0.32, 0.0, 1.0)
+	_bot_visual.update_pose(delta)
+	if gun_root != null and _bot_visual.is_inside_tree():
+		gun_root.global_transform = _bot_visual.global_transform * _bot_visual.get_prop_transform()
+
+
 func _process(delta: float) -> void:
 	super._process(delta)
+	_cam_face_t = maxf(0.0, _cam_face_t - delta)
 	base_fov = float(Settings.get_value("fov"))
 	fire_cd = maxf(0.0, fire_cd - delta)
 	spread = maxf(0.0, spread - delta * 3.0)
@@ -403,28 +444,9 @@ func _process(delta: float) -> void:
 			camera.h_offset = 0.0
 			camera.v_offset = 0.0
 
-	# Weapon pose follows the camera yaw/pitch like a shouldered rifle, with
-	# sway from the switch animation and a kick when firing. The gun hangs off
-	# the player root so it stays at the character's hand instead of on the camera.
+	# Pose the Rthro bot visual and attach the weapon prop to its hands.
 	_switch_t = maxf(0.0, _switch_t - delta)
-	if gun_root != null and cam_holder != null:
-		var sw := sin(clampf(_switch_t / 0.32, 0.0, 1.0) * PI * 0.5)
-		var kz := 0.05 if weapon == 0 else 0.09
-		var yaw: float = cam_holder.rotation.y
-		var gun_yaw: float = yaw + TP_GUN_YAW
-		# Carry the rifle at the character's right hand; the bone moves with the
-		# plush's run/fall animation, so the gun follows the arm.
-		var hand_pos: Vector3 = TP_GUN_BASE
-		if _skeleton != null and _hand_bone >= 0:
-			var hand_world: Vector3 = _skeleton.global_transform * _skeleton.get_bone_global_pose(_hand_bone).origin
-			hand_pos = to_local(hand_world)
-		var fwd := Vector3(0.0, 0.0, -1.0).rotated(Vector3.UP, gun_yaw)
-		var side := Vector3(1.0, 0.0, 0.0).rotated(Vector3.UP, yaw)
-		var gun_pos: Vector3 = hand_pos + side * TP_GUN_SIDE + fwd * TP_GUN_REACH
-		gun_pos.y += kick * 0.012 - sw * 0.18
-		gun_pos += fwd * (kick * kz)
-		gun_root.position = gun_pos
-		gun_root.rotation = Vector3(cam_holder.rotation.x - kick * 0.08 - sw * 0.4, gun_yaw, 0.0)
+	_update_bot(delta)
 
 	if _pump != null:
 		_pump_t = maxf(0.0, _pump_t - delta)
@@ -470,6 +492,7 @@ func _try_fire() -> void:
 		return
 	ammo -= 1
 	fire_cd = FIRE_RATE
+	_cam_face_t = maxf(_cam_face_t, 0.85)
 	_kick_shot()
 	FX.play("shot", -4.0, randf_range(0.94, 1.06))
 
@@ -584,6 +607,7 @@ func _fire_shotgun() -> void:
 	ammo -= 1
 	fire_cd = SG_PUMP
 	_pump_t = SG_PUMP * 0.75
+	_cam_face_t = maxf(_cam_face_t, 0.85)
 	_kick_shot()
 	kick_pitch += deg_to_rad(2.6)
 	add_shake(0.25)
@@ -609,6 +633,9 @@ func _throw_grenade() -> void:
 		return
 	fire_cd = GRENADE_CD
 	_switch_t = 0.0
+	_cam_face_t = maxf(_cam_face_t, 0.85)
+	if _bot_visual != null:
+		_bot_visual.throw_t = 0.30
 	var g := RigidBody3D.new()
 	g.mass = 0.4
 	g.collision_layer = 0
